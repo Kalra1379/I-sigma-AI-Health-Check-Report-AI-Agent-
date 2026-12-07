@@ -1,0 +1,1388 @@
+/* iSigma dashboard. Plain JavaScript, no build step. Hash routes:
+   #/                     overview (all sites) or onboarding
+   #/check[/scanId]       free health check of any URL
+   #/site/:id[/tab]       site workspace: overview | report | approvals | security | database | fixes | updates | monitor | connect | settings
+   #/fix/:id              fix receipt
+*/
+(() => {
+  "use strict";
+  const $ = (s, el = document) => el.querySelector(s);
+  const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const view = () => $("#view");
+  let H = {}, SITES = [], META = {}, POLL = null, CHAT = { open: false, msgs: [], site: null, busy: false };
+  let DOCK = { timer: null, seen: {}, active: [] };
+  const LOGO = "/assets/logo.jpg";
+  const ICON = {
+    home: '<path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z"/>',
+    check: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
+    plus: '<path d="M12 5v14M5 12h14"/>',
+    site: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18"/>',
+    bolt: '<path d="M13 2 4 14h7l-1 8 9-12h-7z"/>',
+    shield: '<path d="M12 3 4 6v6c0 5 3.5 8 8 9 4.5-1 8-4 8-9V6z"/>',
+    search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
+    grid: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>',
+    wrench: '<path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 0 0 5.4-5.4l-2.6 2.6-2.4-.6-.6-2.4z"/>',
+    receipt: '<path d="M5 3h14v18l-3-2-2 2-2-2-2 2-2-2-3 2z"/><path d="M9 8h6M9 12h6"/>',
+    chart: '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',
+    db: '<ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/>',
+    plug: '<path d="M9 2v6M15 2v6M6 8h12v4a6 6 0 0 1-12 0zM12 18v4"/>',
+    file: '<path d="M14 3H6a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8z"/><path d="M14 3v5h5M9 13h6M9 17h6"/>',
+    box: '<path d="m21 8-9-5-9 5 9 5zM3 8v8l9 5 9-5V8M12 13v8"/>',
+    pulse: '<path d="M3 12h4l3-8 4 16 3-8h4"/>',
+    gear: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
+    link: '<path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/>',
+  };
+  const svg = (k, cls = "ic") => `<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${ICON[k] || ""}</svg>`;
+
+  // ---------------------------------------------------------------- live fix progress
+  const FSTEPS = ["Prepare & baseline", "Restore point", "Change in WordPress", "Clear caches", "Verify pages", "Result"];
+  const stepIdx = (p) => (p < 45 ? 0 : p < 55 ? 1 : p < 66 ? 2 : p < 75 ? 3 : p < 100 ? 4 : 5);
+  const FINAL = { verified: ["ok", "Verified and kept"], rolled_back: ["warn", "Rolled back safely"], blocked: ["warn", "Stopped before changing anything"],
+    failed: ["bad", "Failed: nothing kept"], rejected: ["", "Declined"], undone: ["", "Undone"], superseded: ["", "No longer needed"] };
+  function fixProgress(fx, compact) {
+    const running = ["running", "queued"].includes(fx.status);
+    const waiting = fx.status === "awaiting_approval";
+    const p = running ? Math.max(3, fx.progress || (fx.status === "queued" ? 3 : 8)) : waiting ? 0 : 100;
+    const fin = FINAL[fx.status];
+    const cls = running ? "run" : fin ? fin[0] : "";
+    const last = (fx.timeline || []).slice(-1)[0] || {};
+    const now = running ? (fx.status === "queued" ? "Queued: waiting for the fix before it to finish" : (last.title || "Starting…") + (last.detail ? " · " + last.detail : ""))
+      : waiting ? "Waiting for your approval" : (fin ? fin[1] : fx.status) + (last.title && fin ? " · " + last.title : "");
+    if (compact) return `<div class="inline-prog"><div class="lbl"><span>${esc(running ? (fx.last_step || last.title || (fx.status === "queued" ? "Queued" : "Starting")) : fin ? fin[1] : "")}</span><span>${p}%</span></div>
+      <div class="progress thin ${cls}"><div style="width:${p}%"></div></div></div>`;
+    const cur = stepIdx(p);
+    const bad = ["rolled_back", "failed", "blocked"].includes(fx.status);
+    return `<div class="fxp"><div class="head"><div><div class="label">${running ? "Fixing now" : waiting ? "Not started" : "Finished"}</div>
+        <b style="font-size:15px">${esc(fx.change || fx.title || "")}</b></div><span class="pct ${bad ? "c-mid" : fx.status === "verified" ? "c-good" : ""}">${p}%</span></div>
+      <div class="progress ${cls}"><div style="width:${p}%"></div></div>
+      <div class="now">${running ? '<span class="spin"></span> ' : ""}${esc(now).slice(0, 260)}</div>
+      <div class="stepper">${FSTEPS.map((t, i) => {
+        let st = "";
+        if (running) st = i < cur ? "done" : i === cur ? "now" : "";
+        else if (fx.status === "verified") st = "done";
+        else if (bad) { const b = fx.status === "rolled_back" ? 4 : Math.min(4, stepIdx(fx.stopped_at || 0)); st = i < b ? "done" : i === b ? "bad" : ""; }
+        return `<div class="st ${st}"><i>${st === "done" ? "✓" : st === "bad" ? "!" : i + 1}</i>${t}</div>`; }).join("")}</div></div>`;
+  }
+  // Poll one fix and keep a container updated until it finishes. Returns a stop function.
+  function trackFix(id, el, onDone) {
+    let stop = false;
+    const tick = async () => {
+      if (stop || !el.isConnected) return;
+      try {
+        const fx = await api("/fixes/" + id);
+        el.innerHTML = fixProgress(fx);
+        // just-approved fixes in a batch can still read "awaiting approval" for a moment: keep following them
+        if (["running", "queued", "awaiting_approval"].includes(fx.status)) setTimeout(tick, fx.status === "awaiting_approval" ? 2000 : 1200);
+        else if (onDone) onDone(fx);
+      } catch (e) { el.innerHTML = `<div class="notice bad">${esc(e.message)}</div>`; }
+    };
+    tick();
+    return () => { stop = true; };
+  }
+  function progressModal(title, ids, siteId) {
+    const m = document.createElement("div");
+    m.className = "modal-bg";
+    m.innerHTML = `<div class="modal" role="dialog" aria-label="Fix progress"><div class="row between"><h2>${esc(title)}</h2><button class="btn sm" data-close>✕</button></div>
+      <p class="mut small">Each fix: baseline of your key pages → restore point → the change inside WordPress → caches cleared → pages verified on desktop and phone →
+      kept, or rolled back automatically. You can close this window: the agent keeps working and the live panel at the bottom right follows it.</p>
+      <div class="stack" style="margin-top:14px">${ids.map((id) => `<div class="card" style="padding:16px" data-track="${esc(id)}"><div class="skel" style="height:60px"></div></div>`).join("")}</div>
+      <div class="row" style="margin-top:16px" id="pm-acts"><button class="btn" data-close>Close</button></div></div>`;
+    document.body.appendChild(m);
+    const close = () => { closeModal(m); if (siteId && (location.hash || "").includes(siteId)) setTimeout(route, 200); };
+    m._esc = close;
+    $$("[data-close]", m).forEach((b) => (b.onclick = close));
+    let left = ids.length;
+    const results = [];
+    $$("[data-track]", m).forEach((el) => trackFix(el.dataset.track, el, (fx) => {
+      results.push(fx.status);
+      el.insertAdjacentHTML("beforeend", `<div class="row" style="margin-top:10px"><a class="btn sm" href="#/fix/${esc(fx.id)}">Open the receipt →</a>
+        ${fx.status === "verified" && fx.restore_point ? '<span class="small mut">Undo is one click on the receipt.</span>' : ""}</div>`);
+      $$("a", el).forEach((a) => (a.onclick = () => m.remove()));
+      if (--left === 0) {
+        const good = results.filter((x) => x === "verified").length;
+        const all = good === results.length;
+        $(".modal", m).insertAdjacentHTML("afterbegin", `<div class="celebrate ${all ? "ok" : "warn"}"><svg viewBox="0 0 52 52"><circle cx="26" cy="26" r="24"/>${all ? '<path d="M15 27l7 7 15-15"/>' : '<path d="M26 14v16M26 37v1"/>'}</svg>
+          <div><b>${all ? (good > 1 ? `All ${good} fixes verified and kept` : "Fixed and verified") : `${good} of ${results.length} kept`}</b>
+          <span>${all ? "Your key pages passed every check after the change." : "The rest were not kept: anything changed was rolled back, so the site is as before for those. Open each receipt to see why."}</span></div></div>`);
+        $("#pm-acts", m).insertAdjacentHTML("afterbegin", pill(all ? "green" : "amber", all ? "All done" : "Finished"));
+        if (all && good) confetti();
+        pollDock();
+      }
+    }));
+    pollDock();
+    return m;
+  }
+
+  // ---------------------------------------------------------------- api
+  const token = () => localStorage.getItem("isigma_token") || "";
+  let PENDING = 0;
+  const loading = (d) => { PENDING = Math.max(0, PENDING + d); document.body.classList.toggle("loading", PENDING > 0); };
+  async function api(path, opts = {}) {
+    const quiet = path === "/fixes/active" || /^\/fixes\/[^/]+$/.test(path);
+    if (!quiet) loading(1);
+    try { return await api0(path, opts); } finally { if (!quiet) loading(-1); }
+  }
+  async function api0(path, opts = {}) {
+    const r = await fetch("/api" + path, {
+      method: opts.method || (opts.body ? "POST" : "GET"),
+      headers: { "Content-Type": "application/json", ...(token() ? { Authorization: "Bearer " + token() } : {}) },
+      body: opts.body ? JSON.stringify(opts.body) : undefined,
+    });
+    if (r.status === 401 && !path.startsWith("/health")) { login(); throw new Error("Sign in required"); }
+    const data = await r.json().catch(() => ({}));
+    if (r.status === 404 && data.detail === "Not Found")  // the page is newer than the running server process
+      throw new Error("The iSigma server running now is older than this page, so it does not know this feature yet. Restart it: in the terminal running iSigma press Ctrl+C, then run ./start.sh again (PowerShell: .\start.ps1), and reload this page.");
+    if (!r.ok) throw new Error(data.detail || `Request failed (${r.status})`);
+    return data;
+  }
+  // Notifications: stacked, top right, with an icon, a countdown bar and a close button.
+  function toast(msg, ms = 4200, kind) {
+    let box = $("#toasts");
+    if (!box) { box = document.createElement("div"); box.id = "toasts"; box.className = "toasts"; box.setAttribute("aria-live", "polite"); document.body.appendChild(box); }
+    msg = String(msg ?? "");
+    kind = kind || (/^✓|saved|ready|connected|verified|resolved|restored|sent to|started|approved|all key pages ok/i.test(msg) ? "ok"
+      : /^↺|rolled back|skipped|declined|problem|switched off/i.test(msg) ? "warn" : "info");
+    const t = document.createElement("div");
+    t.className = "toast " + kind; t.style.setProperty("--ms", ms + "ms");
+    t.innerHTML = `<span class="ti">${{ ok: "✓", warn: "!", bad: "✕", info: "i" }[kind]}</span><div class="tm">${esc(msg.replace(/^[✓↺]\s*/, ""))}</div>
+      <button class="tx" aria-label="Dismiss">✕</button><i class="tbar"></i>`;
+    box.appendChild(t);
+    while (box.children.length > 4) box.firstChild.remove();
+    const close = () => { t.classList.add("out"); setTimeout(() => t.remove(), 260); };
+    $(".tx", t).onclick = close;
+    setTimeout(close, ms);
+  }
+
+  // A dialog that returns a promise with the value of the button pressed (null when dismissed).
+  function modal({ title, icon, kind = "info", html = "", actions = [["Close", "", null]], dismiss = true }) {
+    return new Promise((resolve) => {
+      const m = document.createElement("div");
+      m.className = "modal-bg";
+      m.innerHTML = `<div class="modal narrow" role="dialog" aria-modal="true" aria-label="${esc(title)}">
+        ${icon ? `<div class="m-icon ${kind}">${icon}</div>` : ""}<h2 class="m-title">${esc(title)}</h2><div class="m-body">${html}</div>
+        <div class="row m-acts">${actions.map(([label, cls], i) => `<button class="btn ${cls}" data-v="${i}">${label}</button>`).join("")}</div></div>`;
+      document.body.appendChild(m);
+      const done = (v) => { closeModal(m); resolve(v); };
+      if (dismiss) m.addEventListener("mousedown", (e) => { if (e.target === m) done(null); });
+      m._esc = () => dismiss && done(null);
+      $$("[data-v]", m).forEach((b) => (b.onclick = () => done(actions[+b.dataset.v][2])));
+      setTimeout(() => { const p = $(".m-acts .primary, .m-acts .danger-solid", m); if (p) p.focus(); }, 60);
+    });
+  }
+  const confirmBox = (title, html, ok = "Confirm", danger = false) => modal({ title, icon: danger ? "!" : "?", kind: danger ? "bad" : "info",
+    html: `<p>${html}</p>`, actions: [["Cancel", "", false], [ok, danger ? "danger-solid" : "primary", true]] }).then(Boolean);
+  function closeModal(m) { if (!m || m._closing) return; m._closing = true; m.classList.add("out"); setTimeout(() => m.remove(), 180); }
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") { const ms = $$(".modal-bg"); const m = ms[ms.length - 1]; if (m) { if (m._esc) m._esc(); else closeModal(m); } }
+    if ((e.key === "k" && (e.ctrlKey || e.metaKey)) || (e.key === "/" && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName))) { e.preventDefault(); palette(); }
+  });
+
+  // Small confetti burst from the middle of the screen (only for fixes that were verified).
+  function confetti() {
+    if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const box = document.createElement("div"); box.className = "confetti";
+    const cols = ["#1f6fb2", "#2f8a3b", "#e0662b", "#f5a524", "#4aa3ec", "#0f172a"];
+    box.innerHTML = Array.from({ length: 70 }, () => `<i style="--x:${(Math.random() * 2 - 1) * 420}px;--y:${-120 - Math.random() * 320}px;--r:${Math.random() * 720}deg;--d:${0.9 + Math.random() * 0.8}s;background:${cols[Math.floor(Math.random() * cols.length)]};${Math.random() > 0.5 ? "border-radius:50%;" : ""}"></i>`).join("");
+    document.body.appendChild(box);
+    setTimeout(() => box.remove(), 2200);
+  }
+
+  // Ripple on every button press.
+  document.addEventListener("pointerdown", (e) => {
+    const b = e.target.closest(".btn"); if (!b || b.disabled) return;
+    const r = b.getBoundingClientRect(), d = Math.max(r.width, r.height) * 2;
+    const w = document.createElement("span"); w.className = "ripple";
+    w.style.cssText = `width:${d}px;height:${d}px;left:${e.clientX - r.left - d / 2}px;top:${e.clientY - r.top - d / 2}px`;
+    b.appendChild(w); setTimeout(() => w.remove(), 600);
+  });
+
+  // Page entrance: cards rise in once per navigation, numbers count up, bars grow.
+  function animateIn() {
+    const v = view();
+    v.classList.remove("enter"); void v.offsetWidth; v.classList.add("enter");
+    clearTimeout(v._t); v._t = setTimeout(() => v.classList.remove("enter"), 1100);
+    if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    $$(".kpi .val, .stat .big, .donut .v b, [data-count]", v).forEach((el) => {
+      const node = [...el.childNodes].find((n) => n.nodeType === 3 && /^\s*\d+(\.\d+)?/.test(n.textContent));
+      if (!node) return;
+      const txt = node.textContent, m = txt.match(/^(\s*)(\d+(?:\.\d+)?)(.*)$/s), end = parseFloat(m[2]), dec = (m[2].split(".")[1] || "").length;
+      if (!end) return;
+      const t0 = performance.now(), dur = 800;
+      const step = (t) => { const k = Math.min(1, (t - t0) / dur), e = 1 - Math.pow(1 - k, 3);
+        node.textContent = m[1] + (end * e).toFixed(dec) + m[3]; if (k < 1 && node.isConnected) requestAnimationFrame(step); };
+      requestAnimationFrame(step);
+    });
+  }
+
+  // Command palette (Ctrl+K or /): jump to any site, tab or action.
+  function palette() {
+    if ($(".palette-bg")) return;
+    const cur = (location.hash || "#/").split("/");
+    const siteId = cur[1] === "site" ? cur[2] : null;
+    const items = [
+      ["home", "Command center", "#/", "Overview of every site"],
+      ["check", "Run a free health check", "#/check", "Any website, nothing installed"],
+      ["plus", "Add a site", "#/add", "Start caring for a new website"],
+      ...SITES.map((x) => ["site", x.name, "#/site/" + x.id, x.url + (x.approvals ? ` · ${x.approvals} waiting` : "")]),
+      ...SITES.filter((x) => x.approvals).map((x) => ["wrench", `Fix center: ${x.name}`, `#/site/${x.id}/approvals`, `${x.approvals} fix${x.approvals > 1 ? "es" : ""} waiting for approval`]),
+      ...(siteId ? TAB_LIST.map(([k, l, ic]) => [ic, l, `#/site/${siteId}/${k}`, "This site"]) : []),
+    ];
+    const bg = document.createElement("div");
+    bg.className = "modal-bg palette-bg";
+    bg.innerHTML = `<div class="palette" role="dialog" aria-label="Search"><div class="pin">${svg("search", "")}<input type="text" placeholder="Jump to a site, tab or action…" aria-label="Search" autocomplete="off"><kbd>Esc</kbd></div><div class="plist"></div>
+      <div class="pfoot"><span><kbd>↑</kbd><kbd>↓</kbd> move</span><span><kbd>Enter</kbd> open</span><span><kbd>Ctrl</kbd><kbd>K</kbd> anywhere</span></div></div>`;
+    document.body.appendChild(bg);
+    const inp = $("input", bg), list = $(".plist", bg);
+    let sel = 0, hits = items;
+    const draw = () => {
+      const q = inp.value.trim().toLowerCase();
+      hits = items.filter((i) => !q || (i[1] + " " + i[3]).toLowerCase().includes(q)).slice(0, 12);
+      sel = Math.min(sel, Math.max(0, hits.length - 1));
+      list.innerHTML = hits.map((i, n) => `<a href="${esc(i[2])}" class="${n === sel ? "on" : ""}">${svg(i[0])}<span><b>${esc(i[1])}</b><small>${esc(i[3])}</small></span><span class="ret">↵</span></a>`).join("")
+        || '<div class="empty small">Nothing matches.</div>';
+      $$("a", list).forEach((a) => (a.onclick = () => closeModal(bg)));
+    };
+    inp.oninput = () => { sel = 0; draw(); };
+    inp.onkeydown = (e) => {
+      if (e.key === "ArrowDown") { sel = Math.min(hits.length - 1, sel + 1); draw(); e.preventDefault(); }
+      if (e.key === "ArrowUp") { sel = Math.max(0, sel - 1); draw(); e.preventDefault(); }
+      if (e.key === "Enter" && hits[sel]) { location.hash = hits[sel][2]; closeModal(bg); }
+    };
+    bg.addEventListener("mousedown", (e) => { if (e.target === bg) closeModal(bg); });
+    draw(); inp.focus();
+  }
+
+  // ---------------------------------------------------------------- approve: live connection check, then fix
+  // Right before anything is approved, the agent checks the WordPress connection live (signed request) and
+  // shows where the change will be written. The Approve button only unlocks when WordPress accepts fixes.
+  function approveFlow(siteId, { title, items = [], ok = "Approve and fix", run, after }) {
+    const site = SITES.find((x) => x.id === siteId) || {};
+    const m = document.createElement("div");
+    m.className = "modal-bg";
+    m.innerHTML = `<div class="modal" role="dialog" aria-modal="true" aria-label="${esc(title)}"><div class="row between"><h2>${esc(title)}</h2><button class="btn sm ghost" data-close aria-label="Close">✕</button></div>
+      <div class="handshake">
+        <div class="hs-step now" data-s="0"><i></i><div><b>Connecting to ${esc(site.name || "WordPress")}</b><span>Signed request to the iSigma Connector…</span></div></div>
+        <div class="hs-step" data-s="1"><i></i><div><b>Fixes allowed in WordPress</b><span>Waiting…</span></div></div>
+        <div class="hs-step" data-s="2"><i></i><div><b>Where the change is written</b><span>Waiting…</span></div></div>
+      </div>
+      ${items.length ? `<div class="label" style="margin-top:18px">${items.length} fix${items.length > 1 ? "es" : ""} · run one after another</div>
+        <ol class="ap-list">${items.map((f) => `<li><b>${esc(f.change || f.title)}</b>${f.note ? ` <span class="mut small">${esc(f.note)}</span>` : ""}</li>`).join("")}</ol>` : ""}
+      <div class="label" style="margin-top:16px">For each fix</div>
+      <div class="flow"><span>Restore point</span><span>Change inside WordPress</span><span>Clear caches</span><span>Verify pages</span><span>Keep or roll back</span></div>
+      <div class="row" style="margin-top:20px"><button class="btn primary" data-go disabled>${esc(ok)}</button><button class="btn" data-close>Cancel</button><span class="small mut" id="hsnote">Checking the connection…</span></div></div>`;
+    document.body.appendChild(m);
+    $$("[data-close]", m).forEach((b) => (b.onclick = () => closeModal(m)));
+    m.addEventListener("mousedown", (e) => { if (e.target === m) closeModal(m); });
+    const step = (i, cls, head, txt) => { const el = $(`[data-s="${i}"]`, m); if (!el) return; el.className = "hs-step " + cls; if (head) $("b", el).textContent = head; $("span", el).innerHTML = txt; };
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    (async () => {
+      let h;
+      try { h = await api(`/sites/${siteId}/handshake`, { body: {} }); } catch (e) { h = { ok: false, connected: false, problem: e.message }; }
+      if (!m.isConnected) return;
+      if (!h.connected || (h.problem && !h.plugin_version)) {
+        step(0, "bad", h.connected ? "WordPress did not answer" : "Not connected yet", esc(h.problem) + (h.connected ? "" : ` <a href="#/site/${esc(siteId)}/connect">Connect WordPress →</a>`));
+        step(1, "", null, "Skipped"); step(2, "", null, "Skipped");
+        $("#hsnote", m).textContent = "Nothing was changed."; return;
+      }
+      step(0, "done", `Connected to WordPress ${esc(h.wp_version || "")}`, `Connector ${esc(h.plugin_version)} answered a signed request in ${h.latency_ms} ms${h.outdated ? ` · <b class="c-mid">update to ${esc(H.latest_plugin)} for native fixes</b>` : ""}`);
+      await wait(260); step(1, "now", null, "Reading the Connector settings…"); await wait(260);
+      if (!h.writes_allowed) {
+        step(1, "bad", "Fixes are switched off in WordPress", `Open <a target="_blank" rel="noopener" href="${esc(site.url)}/wp-admin/options-general.php?page=isigma">WP Admin → Settings → iSigma Connector ↗</a>, tick <b>Allow iSigma to apply fixes</b>, then try again.`);
+        step(2, "", null, "Skipped"); $("#hsnote", m).textContent = "Nothing was changed."; return;
+      }
+      step(1, "done", null, "The site owner allows iSigma to apply fixes");
+      await wait(260); step(2, "now", null, "…"); await wait(220);
+      const n = h.native;
+      step(2, "done", null, !n ? "Design fixes go into an iSigma style block (Connector older than 1.4). Updates, settings and database changes go into WordPress itself."
+        : (n.elementor ? `<b>Elementor ${esc(n.elementor_ver || "")}</b>: colour fixes go into that element's own setting (global colours untouched). ` : "")
+          + `${n.additional_css ? "Other design fixes go into <b>Additional CSS</b>, one marked block per fix." : ""} Theme <b>${esc(n.theme || "")}</b> files are never edited. Each rule is counted on your key pages first: if it would reach any other element, the fix stops.`);
+      const go = $("[data-go]", m);
+      go.disabled = false; go.classList.add("ready"); go.focus();
+      $("#hsnote", m).textContent = "Ready. A restore point is taken before every change.";
+      go.onclick = () => act(go, async () => {
+        const ids = (await run()) || [];
+        closeModal(m);
+        if (after) return after(ids);
+        if (ids.length) progressModal(`${ids.length} fix${ids.length > 1 ? "es" : ""} approved: the agent is fixing ${ids.length > 1 ? "them" : "it"}`, ids, siteId);
+        else toast("Nothing was started", 4000, "warn");
+      });
+    })();
+  }
+  async function act(btn, fn) {
+    const old = btn && btn.innerHTML; if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spin"></span> ' + old; }
+    try { return await fn(); } catch (e) { toast(e.message, 7000, "bad"); } finally { if (btn && btn.isConnected) { btn.disabled = false; btn.innerHTML = old; } }
+  }
+
+  // ---------------------------------------------------------------- formatting
+  const scoreCls = (s) => (s >= 80 ? "good" : s >= 60 ? "mid" : "bad");
+  const ago = (t) => { if (!t) return "never"; const s = Date.now() / 1000 - t; if (s < 60) return "just now"; if (s < 3600) return Math.round(s / 60) + " min ago"; if (s < 86400) return Math.round(s / 3600) + " h ago"; return Math.round(s / 86400) + " days ago"; };
+  const date = (t) => new Date(t * 1000).toLocaleDateString(undefined, { day: "numeric", month: "short" });
+  const time = (t) => new Date(t * 1000).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+  const CAT = { security: "Security", malware: "Malware & blacklist", updates: "Updates & plugins", performance: "Speed", ui: "UI & broken parts", seo: "SEO basics", accessibility: "Accessibility", email: "Domain & email" };
+  const SEV_LABEL = { P1: "Critical", P2: "High", P3: "Medium", P4: "Low" };
+  const DECISION = {
+    auto: ["green", "Agent fixes automatically"], approval: ["blue", "Agent fixes after your OK"],
+    report: ["", "Connect WordPress to auto-fix"], human: ["amber", "Expert task"], manual: ["", "Needs you (hosting / DNS)"],
+    resolved: ["green", "Resolved by you"],
+  };
+  const STATUS = {
+    verified: ["green", "Verified"], rolled_back: ["amber", "Rolled back safely"], blocked: ["amber", "Blocked on staging"],
+    failed: ["red", "Failed"], running: ["blue", "Running"], queued: ["blue", "Queued"], awaiting_approval: ["amber", "Needs approval"],
+    rejected: ["", "Declined"], undone: ["", "Undone"], superseded: ["", "No longer needed"],
+  };
+  // "1.10.0" > "1.9.2": compare versions number by number, never as text
+  const vkey = (v) => String(v || "0").split(".").map((x) => String(parseInt(x, 10) || 0).padStart(5, "0")).join(".");
+  const pluginOutdated = (c) => !!(c && c.connected && c.plugin_version && H.latest_plugin && vkey(c.plugin_version) < vkey(H.latest_plugin));
+  const gradeOf = (s) => (s == null ? "–" : s >= 90 ? "A" : s >= 80 ? "B" : s >= 70 ? "C" : s >= 60 ? "D" : "F");
+  const gbadge = (g, size = "") => `<span class="grade g-${esc(g)} ${size}">${esc(g)}</span>`;
+  const link = (path) => path + (token() ? (path.includes("?") ? "&" : "?") + "token=" + encodeURIComponent(token()) : "");
+  const pill = (cls, txt) => `<span class="pill ${cls}">${esc(txt)}</span>`;
+  const statusPill = (s) => pill(...(STATUS[s] || ["", s]));
+
+  function donut(score, label, grade) {
+    const r = 70, c = 2 * Math.PI * r, v = Math.max(0, Math.min(100, score));
+    const col = { good: "#12704e", mid: "#b45309", bad: "#b42318" }[scoreCls(v)];
+    return `<div class="donut"><svg width="168" height="168" viewBox="0 0 168 168"><circle cx="84" cy="84" r="${r}" fill="none" stroke="#e4e7ee" stroke-width="16"/>
+      <circle cx="84" cy="84" r="${r}" fill="none" stroke="${col}" stroke-width="16" stroke-linecap="round" class="arc" stroke-dasharray="${(c * v) / 100} ${c}"/></svg>
+      <div class="v"><b>${v}</b><span>out of 100</span></div></div>
+      <div style="text-align:center;margin-top:10px">${grade ? `${gbadge(grade)} ` : ""}${pill(scoreCls(v) === "good" ? "green" : scoreCls(v) === "mid" ? "amber" : "red", label)}</div>`;
+  }
+
+  // ---------------------------------------------------------------- shell
+  function login() {
+    view().innerHTML = `<div class="card" style="max-width:420px;margin:80px auto"><h2>Sign in</h2>
+      <p class="mut">This iSigma server is protected. Enter the admin token (ISIGMA_ADMIN_TOKEN).</p>
+      <form id="lf" class="stack"><input type="password" id="tk" placeholder="Admin token" autofocus><button class="btn primary">Sign in</button></form></div>`;
+    $("#lf").onsubmit = (e) => { e.preventDefault(); localStorage.setItem("isigma_token", $("#tk").value.trim()); route(); };
+  }
+
+  function renderSide(r) {
+    const [, page, id] = r;
+    const dot = (sc) => (sc == null ? "#64748b" : sc >= 80 ? "#22c55e" : sc >= 60 ? "#f59e0b" : "#ef4444");
+    const siteNav = (s) => `<a class="${page === "site" && id === s.id ? "on" : ""}" href="#/site/${s.id}" title="${esc(s.url)}">
+        <span class="site-dot" style="background:${dot(s.last_score)}"></span><span class="t">${esc(s.name)}</span>
+        ${s.running ? '<span class="spin" title="A fix is running"></span>' : s.approvals ? `<span class="count">${s.approvals}</span>` : ""}</a>`;
+    $("#side").innerHTML = `
+      <a class="brand" href="#/"><span class="brand-logo"><img src="${LOGO}" alt="iSigma logo"></span><span>iSigma<small>Super admin</small></span></a>
+      <nav class="nav">
+        <a class="${!page ? "on" : ""}" href="#/">${svg("home")}<span class="t">Command center</span></a>
+        <a class="${page === "check" ? "on" : ""}" href="#/check">${svg("check")}<span class="t">Free health check</span></a>
+        <a class="${page === "add" ? "on" : ""}" href="#/add">${svg("plus")}<span class="t">Add a site</span></a>
+        <div class="nav-label">Sites (${SITES.length})</div>
+        ${SITES.map(siteNav).join("") || '<span class="small" style="padding:0 12px;color:#6582ad">No sites yet</span>'}
+      </nav>
+      <div class="side-foot">
+        <div><span class="dot ${H.ai?.enabled ? "g" : "a"}"></span>Agent: ${H.ai?.enabled ? "Claude · " + esc(H.ai.model) : "built-in rule engine"}</div>
+        <div><span class="dot ${H.browser_checks ? "g" : "gr"}"></span>Real-browser checks ${H.browser_checks ? "on" : "off"}</div>
+        <div><span class="dot ${H.vulnerability_feeds?.length ? "g" : "gr"}"></span>Vulnerability feed: ${H.vulnerability_feeds?.length ? esc(H.vulnerability_feeds.join(", ")) : "not set"}</div>
+        <div class="tiny" style="color:#5f7aa3"><kbd class="dk">Ctrl</kbd><kbd class="dk">K</kbd> search anything</div>
+        <div class="tiny" style="color:#5f7aa3">iSigma v${esc(H.version || "")} · Connector ${esc(H.latest_plugin || "")}</div>
+      </div>`;
+  }
+
+  function renderAppbar(r) {
+    const [, page, id, tab] = r;
+    const site = page === "site" ? SITES.find((x) => x.id === id) : null;
+    const crumb = !page ? "Command center" : page === "check" ? "Free health check" : page === "add" ? "Add a site" : page === "fix" ? "Fix receipt"
+      : site ? `${esc(site.name)}</b> <span>/</span> <b>${esc((TAB_LIST.find((t) => t[0] === (tab || "overview")) || ["", "Overview"])[1])}` : "Site";
+    $("#appbar").innerHTML = `<div class="crumbs"><span>iSigma</span><span>/</span><b>${crumb}</b></div>
+      <button class="search-btn" id="gsearch" aria-label="Search">${svg("search", "")}<span>Search or jump to…</span><kbd>Ctrl K</kbd></button>
+      <span class="live" id="livepill" title="Fixes running right now"><span class="pulse"></span><span id="livetxt">Agent idle</span></span>
+      <a class="btn sm primary" href="#/check">Run a free check</a>`;
+    $("#gsearch").onclick = palette;
+    $("#livepill").onclick = () => { const a = DOCK.active[0]; if (a) location.hash = "#/fix/" + a.id; };
+    renderLive();
+  }
+
+  // The live panel: every fix running on any site, with its progress, on every page.
+  function renderLive() {
+    const n = DOCK.active.filter((f) => ["running", "queued"].includes(f.status)).length;
+    const pill = $("#livepill");
+    if (pill) { pill.classList.toggle("on", n > 0); $("#livetxt").textContent = n ? `${n} fix${n > 1 ? "es" : ""} running` : "Agent idle"; }
+    const dock = $("#dock");
+    if (!dock) return;
+    dock.innerHTML = DOCK.active.slice(0, 4).map((f) => `<a class="item" href="#/fix/${esc(f.id)}"><b>${esc(f.change || f.title)}</b>
+      ${fixProgress(f, true)}<span class="tiny"><span>${esc(f.site_name || "")}</span><span>${["running", "queued"].includes(f.status) ? "live" : ago(f.finished)}</span></span></a>`).join("");
+  }
+  async function pollDock() {
+    clearTimeout(DOCK.timer);
+    try {
+      const r = await api("/fixes/active");
+      for (const f of r.fixes) {
+        const was = DOCK.seen[f.id];
+        if (was && ["running", "queued"].includes(was) && !["running", "queued"].includes(f.status)) {
+          toast(`${f.status === "verified" ? "✓ Fixed and verified" : f.status === "rolled_back" ? "↺ Rolled back safely" : "Fix finished: " + f.status.replace("_", " ")}: ${f.change}`, 6000,
+            f.status === "verified" ? "ok" : f.status === "failed" ? "bad" : "warn");
+          // refresh the site page, but never under an open dialog (the progress window shows the result itself)
+          if ((location.hash || "").startsWith("#/site/" + f.site_id) && !$(".modal-bg")) route();
+        }
+        DOCK.seen[f.id] = f.status;
+      }
+      // finished ones stay visible for a short while, running ones always
+      DOCK.active = r.fixes.filter((f) => ["running", "queued"].includes(f.status) || (Date.now() / 1000 - (f.finished || 0) < 25));
+    } catch (e) { /* signed out or offline: try again later */ }
+    renderLive();
+    const busy = DOCK.active.some((f) => ["running", "queued"].includes(f.status));
+    DOCK.timer = setTimeout(pollDock, busy ? 2000 : 12000);
+  }
+
+  let LAST_PAGE = null;
+  const SKELETON = `<div class="skel" style="height:74px;margin-bottom:18px"></div><div class="grid g4">${'<div class="skel" style="height:120px"></div>'.repeat(4)}</div>
+    <div class="grid g-main" style="margin-top:16px"><div class="skel" style="height:260px"></div><div class="skel" style="height:260px"></div></div>`;
+  async function route() {
+    clearTimeout(POLL);
+    $$(".modal-bg").forEach((m) => m.remove()); // a preview or confirmation never stays open on another page
+    const r = (location.hash || "#/").split("/");
+    const pageKey = r.slice(1, 4).join("/");
+    const changed = pageKey !== LAST_PAGE;
+    if (changed && LAST_PAGE !== null) view().innerHTML = SKELETON;
+    LAST_PAGE = pageKey;
+    try {
+      if (!H.version) { H = await api("/health"); META = await api("/meta").catch(() => ({})); }
+      SITES = await api("/sites");
+    } catch (e) { if (e.message === "Sign in required") return; }
+    renderSide(r);
+    renderAppbar(r);
+    if (!DOCK.timer) pollDock();
+    renderChatFab(r[1] === "site" ? r[2] : null);
+    window.scrollTo(0, 0);
+    const [, page, id, tab] = r;
+    try {
+      const fn = !page ? viewHome : page === "check" ? () => viewCheck(id) : page === "add" ? viewAdd
+        : page === "site" ? () => viewSite(id, tab || "overview") : page === "fix" ? () => viewFix(id) : null;
+      if (!fn) { view().innerHTML = '<div class="empty">Page not found</div>'; return; }
+      await fn();
+      if (changed) animateIn();
+    } catch (e) { view().innerHTML = `<div class="notice bad">${esc(e.message)}</div>`; }
+  }
+  window.addEventListener("hashchange", route);
+
+  // ---------------------------------------------------------------- home / onboarding
+  function checkForm(id = "cf") {
+    return `<form class="check-form" id="${id}"><input type="text" name="url" placeholder="yourwebsite.com" aria-label="Website address" required>
+      <button class="btn primary">Run free health check</button></form>`;
+  }
+  function bindCheckForm(id = "cf") {
+    const f = $("#" + id); if (!f) return;
+    f.onsubmit = (e) => { e.preventDefault(); act(f.querySelector("button"), async () => {
+      const r = await api("/check", { body: { url: f.url.value } }); location.hash = "#/check/" + r.id; }); };
+  }
+
+  function viewHome() {
+    const features = [
+      ["🛡", "Security", "Known plugin flaws, exposed files, headers, usernames, SSL"],
+      ["⚡", "Speed", "Real phone load time, heavy images, caching, render-blocking files"],
+      ["🧩", "Broken UI and CSS", "Stylesheets that fail, JavaScript errors, layouts wider than phones"],
+      ["🔄", "Updates and unused plugins", "Core, plugins, themes, abandoned and unused components"],
+      ["🔎", "SEO and accessibility", "Indexing, titles, sitemap, broken links, WCAG issues"],
+      ["✉️", "Domain and email", "SPF, DMARC, DKIM and domain expiry so emails reach the inbox"],
+    ];
+    if (!SITES.length) {
+      view().innerHTML = `
+        <section class="hero"><span class="pill blue">AI site reliability for WordPress</span>
+          <h1 style="margin-top:16px">Fixed, not flagged.</h1>
+          <p>iSigma checks your website like a visitor, a hacker and Google would, explains what matters in plain words, and fixes the safe things inside WordPress itself, with a restore point and automatic rollback.</p>
+          ${checkForm()}
+          <div class="chips"><span class="pill">No login needed for the check</span><span class="pill">About 30 seconds</span><span class="pill">Nothing on your site is changed</span></div>
+        </section>
+        <h2 style="margin:24px 0 14px">What the agent checks and fixes</h2>
+        <div class="grid g3">${features.map(([i, t, d]) => `<div class="card feature"><div class="ficon">${i}</div><b>${t}</b><span class="mut small">${d}</span></div>`).join("")}</div>`;
+      return bindCheckForm();
+    }
+    const scored = SITES.filter((s) => s.last_score != null);
+    const avg = scored.length ? Math.round(scored.reduce((a, s) => a + s.last_score, 0) / scored.length) : null;
+    const sum = (k) => SITES.reduce((a, s) => a + (s[k] || 0), 0);
+    const connected = SITES.filter((s) => s.connector.connected).length;
+    const atRisk = SITES.filter((s) => s.last_score != null && s.last_score < 60).length;
+    const kpi = (ico, cls, val, lbl, extra = "") => `<div class="card kpi"><div class="ico ${cls}">${ico}</div><div class="val">${val}</div><div class="lbl">${lbl}</div>${extra}</div>`;
+    const rows = [...SITES].sort((a, b) => (b.approvals || 0) - (a.approvals || 0) || (a.last_score ?? 101) - (b.last_score ?? 101)).map((s) => {
+      const sc = s.last_score;
+      return `<tr><td><a class="site" href="#/site/${s.id}" style="color:inherit"><span class="grade g-${gradeOf(sc)}">${gradeOf(sc)}</span><span><b>${esc(s.name)}</b><span>${esc(s.url)}</span></span></a></td>
+        <td><div class="row" style="gap:8px;flex-wrap:nowrap"><b>${sc ?? "–"}</b><div class="mini-bar"><div class="b-${scoreCls(sc || 0)}" style="width:${sc || 0}%"></div></div></div></td>
+        <td>${s.connector.connected ? pill("green", s.autonomy === "autopilot" ? "Autopilot" : "Connected") : pill("", "Outside only")}${pluginOutdated(s.connector) ? " " + pill("amber", "Connector update") : ""}</td>
+        <td>${s.running ? `<span class="pill blue"><span class="spin"></span> ${s.running} running</span>` : s.approvals ? pill("amber", s.approvals + " to approve") : '<span class="mut small">–</span>'}</td>
+        <td>${s.fixed_30d ? `<b>${s.fixed_30d}</b> <span class="mut small">verified</span>` : '<span class="mut small">–</span>'}${s.rolled_back_30d ? ` <span class="small c-mid">· ${s.rolled_back_30d} rolled back</span>` : ""}</td>
+        <td>${s.incidents_open ? pill("red", s.incidents_open + " open") : pill("green", "None")}</td>
+        <td class="mut small">${ago(s.last_scan)}</td>
+        <td style="text-align:right"><a class="btn sm" href="#/site/${s.id}/approvals">Fix center</a></td></tr>`;
+    }).join("");
+    view().innerHTML = `
+      <section class="command"><div><div class="eyebrow">Command center</div><h1>Good ${new Date().getHours() < 12 ? "morning" : new Date().getHours() < 18 ? "afternoon" : "evening"}. ${sum("approvals") ? `${sum("approvals")} fix${sum("approvals") > 1 ? "es are" : " is"} waiting for you.` : "Everything is under control."}</h1>
+        <p>${SITES.length} site${SITES.length > 1 ? "s" : ""} under care · ${connected} connected · every change backed up, verified and reversible.</p></div>
+        ${checkForm()}</section>
+      <div class="grid g5" style="margin-top:18px">
+        ${kpi("📊", "blue", avg ?? "–", "Average health score", avg != null ? `<span class="trend">${gbadge(gradeOf(avg), "sm")}</span>` : "")}
+        ${kpi("✅", "green", sum("fixed_30d"), "Fixes verified (30 days)", sum("rolled_back_30d") ? `<div class="tiny mut">${sum("rolled_back_30d")} rolled back safely</div>` : "")}
+        ${kpi("⏳", "orange", sum("approvals"), "Waiting for approval")}
+        ${kpi("⚠️", atRisk ? "red" : "green", atRisk, "Sites below grade D")}
+        ${kpi("🚨", sum("incidents_open") ? "red" : "violet", sum("incidents_open"), "Open incidents")}
+      </div>
+      <div class="card" style="margin-top:16px;padding:0;overflow:hidden"><div class="row between" style="padding:18px 22px"><div><h2>Fleet</h2><div class="mut small">Sorted by what needs you first</div></div>
+        <a class="btn sm" href="#/add">+ Add a site</a></div>
+        <div style="overflow-x:auto"><table class="t fleet"><thead><tr><th>Site</th><th>Health</th><th>Connection</th><th>Agent</th><th>Fixed (30 d)</th><th>Incidents</th><th>Checked</th><th></th></tr></thead><tbody>${rows}</tbody></table></div></div>
+      <h2 style="margin:28px 0 14px">What the agent checks and fixes</h2>
+      <div class="grid g3">${features.map(([i, t, d]) => `<div class="card feature"><div class="ficon">${i}</div><b>${t}</b><span class="mut small">${d}</span></div>`).join("")}</div>`;
+    bindCheckForm();
+  }
+
+  function viewAdd() {
+    view().innerHTML = `<div class="topbar"><div><h1>Add a site</h1><div class="sub">iSigma runs a full health check straight away. Connect WordPress afterwards to unlock fixes.</div></div></div>
+      <form class="card stack" id="af" style="max-width:640px">
+        <div class="field"><label>Website address</label><input type="text" name="url" placeholder="https://yourwebsite.com" required></div>
+        <div class="field"><label>Name</label><input type="text" name="name" placeholder="Juniper & Oak Pantry"></div>
+        <div class="field"><label>How much should the agent do on its own?</label>${autonomyPicker("approve")}</div>
+        <div><button class="btn primary">Add site and run health check</button></div></form>`;
+    bindAutonomy();
+    $("#af").onsubmit = (e) => { e.preventDefault(); const f = e.target; act(f.querySelector("button"), async () => {
+      const s = await api("/sites", { body: { url: f.url.value, name: f.name.value || undefined, autonomy: f.autonomy.value } });
+      location.hash = "#/site/" + s.id; }); };
+  }
+  function autonomyPicker(cur) {
+    return `<div class="grid g3">${Object.entries(META.autonomy || {}).map(([k, v]) => {
+      const [t, d] = v.split(" — ");
+      return `<label class="opt ${k === cur ? "on" : ""}"><input type="radio" name="autonomy" value="${k}" ${k === cur ? "checked" : ""}><b>${esc(t)}</b><span class="mut small">${esc(d)}</span></label>`;
+    }).join("")}</div>`;
+  }
+  function bindAutonomy() { $$(".opt input").forEach((i) => (i.onchange = () => { $$(".opt").forEach((o) => o.classList.toggle("on", o.contains(i) ? i.checked : false)); })); }
+
+  // ---------------------------------------------------------------- free check + progress
+  async function viewCheck(scanId) {
+    if (!scanId) {
+      view().innerHTML = `<section class="hero"><h1>Free website health check</h1>
+        <p>Security, speed on phones, broken CSS and UI, updates, SEO, accessibility and email deliverability. Checked from the outside: we don't log in or change anything.</p>${checkForm()}</section>`;
+      return bindCheckForm();
+    }
+    const scan = await api("/scans/" + scanId);
+    if (scan.status === "running") { renderProgress(scan); POLL = setTimeout(() => viewCheck(scanId), 1500); return; }
+    if (scan.status === "error") { view().innerHTML = `<div class="notice bad">The check failed: ${esc(scan.error)}</div>`; return; }
+    renderReport(scan, null);
+  }
+  const STEPS = ["Loading the home page", "Crawling key pages", "Reading WordPress, plugins and themes", "Running security, asset, browser and speed checks", "Checking speed, SEO and accessibility", "Writing the report"];
+  function renderProgress(scan, target) {
+    const idx = STEPS.indexOf(scan.step);
+    (target || view()).innerHTML = `<div class="card" style="max-width:620px;margin:40px auto"><div class="label">Health check in progress</div>
+      <h2 style="margin:8px 0 6px">${esc(scan.url)}</h2><p class="mut small">Takes 20–60 seconds. Real browser checks run on desktop and phone.</p>
+      <div class="progress"><div style="width:${scan.progress || 3}%"></div></div>
+      <div class="steps">${STEPS.map((s, i) => `<div class="${i < idx ? "done" : i === idx ? "now" : ""}">${i < idx ? "✓" : i === idx ? '<span class="spin"></span>' : "○"} ${s}</div>`).join("")}</div></div>`;
+  }
+
+  // ---------------------------------------------------------------- report
+  function renderReport(scan, site, target) {
+    const s = scan.score, cats = s.categories, n = scan.narrative || {};
+    const real = scan.findings.filter((f) => f.severity !== "info");
+    const top = real.slice(0, 3);
+    const host = new URL(scan.url).hostname;
+    const fixable = (f) => site && f.fix && f.decision && ["auto", "approval"].includes(f.decision.decision);
+    const issueCard = (f) => `<div class="card issue ${f.priority}"><div class="row"><span class="pri ${f.priority}">${f.priority} · ${SEV_LABEL[f.priority]}</span><span class="mut small">${esc(CAT[f.category])}</span></div>
+      <h3>${esc(f.title)}</h3><div class="cols"><div><div class="label">What it means for your business</div><p>${esc(f.impact)}</p></div>
+      <div><div class="label">What we would do</div><p>${esc(f.action)}</p></div></div>
+      <div class="foot">${f.effort ? `<span><b>Effort:</b> ${esc(f.effort)}</span>` : ""}${f.decision ? `<span><b>Who fixes it:</b> ${esc(DECISION[f.decision.decision][1])}</span>` : ""}
+      <span style="margin-left:auto" class="row">${f.resolution ? `${pill("green", f.resolution.label)}<button class="btn sm" data-reopen="${esc(f.id)}">Reopen</button>`
+        : `${site && f.severity !== "info" ? `<button class="btn sm" data-resolve="${esc(f.id)}">Resolve…</button>` : ""}${fixable(f) ? `<button class="btn sm primary" data-fix="${esc(f.id)}">Fix this now</button>` : ""}`}</span></div></div>`;
+    const groups = Object.keys(CAT).map((c) => {
+      const fs = real.filter((f) => f.category === c);
+      return fs.length ? `<tr><td><b>${CAT[c]}</b></td><td>${fs.length}</td><td><span class="pri ${fs[0].priority}">${fs[0].priority}</span></td><td class="mut">${esc(fs[0].title)}</td></tr>` : "";
+    }).join("");
+    const wp = scan.wp || {};
+    const m = scan.metrics || {};
+    const shots = scan.render?.screenshots || {};
+    const G = scan.grades;
+    const html = `
+      <div class="row between no-print" style="margin-bottom:16px"><div class="row"><span class="logo"><img src="${LOGO}" alt=""></span><div><b>iSigma</b><div class="mut tiny">Website Health Check</div></div></div>
+        <div class="row"><span class="mut small">${new Date((scan.started || scan.created) * 1000).toLocaleString()}</span>
+        <a class="btn sm primary" href="${link(`/api/scans/${scan.id}/report.pdf?download=1`)}">⬇ Download PDF report</a>
+        <a class="btn sm" target="_blank" rel="noopener" href="${link(`/api/scans/${scan.id}/report.html`)}">Open printable report</a>
+        <a class="btn sm" href="${link(`/api/scans/${scan.id}/report.csv`)}">Issues (CSV)</a>
+        ${site ? `<button class="btn sm primary" id="rescan">Run again</button>` : ""}</div></div>
+      <div class="card report-head"><div><div class="label">Prepared for ${esc(site?.name || host)}</div>
+        <h1>${esc(n.headline || "Health check results")}</h1><p>${esc(n.summary || "")}</p>
+        <div class="row small mut" style="margin-top:14px">${wp.is_wp ? pill("blue", "WordPress " + (wp.core?.version || "")) : pill("", "Not WordPress")}
+          ${scan.sources?.connector ? pill("green", "Inside view via Connector") : pill("", "Outside scan")}
+          ${scan.sources?.browser ? pill("", "Real-browser checks") : ""}${n.source === "claude" ? pill("blue", "Written by Claude") : ""}
+          <span>${scan.pages?.length || 1} pages · ${scan.duration}s</span></div></div>
+        <div>${donut(s.overall, G ? G.grade.label : s.label, G ? G.grade.letter : null)}</div></div>
+      <div class="grid g4" style="margin-top:16px">${Object.entries(cats).map(([k, c]) => `<div class="card cat"><div class="top"><b>${esc(CAT[k])}</b><span class="row" style="gap:8px">${gbadge(gradeOf(c.score), "sm")}<span class="c-${scoreCls(c.score)}">${c.score}</span></span></div>
+        <div class="bar"><div class="b-${scoreCls(c.score)}" style="width:${c.score}%"></div></div><div class="mut small">${G ? `${G.checklist[k].passed}/${G.checklist[k].total} checks passed · ` : ""}${c.count ? c.count + " issue" + (c.count > 1 ? "s" : "") : "no issues"}</div></div>`).join("")}
+        <div class="card cat"><div class="top"><b>Phone speed</b><span class="c-${m.lcp_mobile_ms ? (m.lcp_mobile_ms <= 2500 ? "good" : m.lcp_mobile_ms <= 4000 ? "mid" : "bad") : "mid"}">${m.lcp_mobile_ms ? (m.lcp_mobile_ms / 1000).toFixed(1) + "s" : "–"}</span></div>
+          <div class="mut small">Main content visible on a phone. Google target: 2.5 s. Server answers in ${m.ttfb_ms ? (m.ttfb_ms / 1000).toFixed(2) + " s" : "–"}.</div></div></div>
+      ${shots.desktop ? `<div class="shots" style="margin-top:16px"><div class="shot"><img src="${esc(shots.desktop)}" alt="Desktop screenshot of ${esc(host)}" loading="lazy"><div class="cap">Desktop, as a visitor sees it</div></div>
+        <div class="shot"><img src="${esc(shots.mobile)}" alt="Phone screenshot of ${esc(host)}" loading="lazy"><div class="cap">Phone</div></div></div>` : ""}
+      ${scan.compare ? compareCard(scan.compare, G) : ""}
+      ${top.length ? `<h2 style="margin:30px 0 14px">The ${top.length} issue${top.length > 1 ? "s" : ""} to fix first</h2>${top.map(issueCard).join("")}` : `<div class="card" style="margin-top:16px"><h2>No issues found 🎉</h2></div>`}
+      ${G ? insightCards(G) : ""}
+      ${groups ? `<div class="card" style="margin-top:16px"><h2 style="margin-bottom:12px">Everything else we found</h2><table class="t"><thead><tr><th>Area</th><th>Findings</th><th>Highest priority</th><th>Example</th></tr></thead><tbody>${groups}</tbody></table></div>` : ""}
+      <div class="card" style="margin-top:16px"><div class="row between"><h2>All findings</h2>${site && site.connector?.connected ? `<button class="btn sm green" id="autopilot">Fix all safe issues now</button>` : ""}</div>
+        <div class="filters" style="margin-top:14px"><button class="on" data-f="">All (${real.length})</button>${Object.keys(CAT).map((c) => { const k = real.filter((f) => f.category === c).length; return k ? `<button data-f="${c}">${CAT[c]} (${k})</button>` : ""; }).join("")}</div>
+        <div id="flist">${scan.findings.map((f) => findingRow(f, site)).join("")}</div></div>
+      ${wp.is_wp ? wpPanel(wp, scan, site) : ""}
+      ${!site ? `<div class="cta" style="margin-top:16px"><h2>Want these fixed?</h2><p>Add this site, install the free iSigma Connector plugin, and the agent fixes the safe issues itself, tests every change, rolls back anything that breaks, and watches your site around the clock.</p>
+        <div class="row" style="margin-top:16px"><button class="btn primary" id="adopt">Add this site and fix it</button><a class="btn" href="#/check">Check another site</a></div></div>` : ""}
+      <p class="small mut" style="margin-top:20px"><b>How we checked:</b> ${scan.sources?.connector ? "an outside scan plus the site's own inventory through the iSigma Connector." : "an outside scan only. We did not log in or change anything."} Scores are a snapshot and change as the site changes.
+        ${scan.sources?.vulnerability_feed ? "" : " Known-vulnerability matching needs a WPScan or Wordfence key on the server; without it we flag abandoned, closed and outdated components."}</p>`;
+    const el = target || view();
+    el.innerHTML = html;
+    $$("[data-f]", el).forEach((b) => (b.onclick = () => { $$("[data-f]", el).forEach((x) => x.classList.toggle("on", x === b));
+      $$(".f-row", el).forEach((r) => (r.style.display = !b.dataset.f || r.dataset.cat === b.dataset.f ? "" : "none")); }));
+    bindFixButtons(el, site);
+    if ($("#adopt", el)) $("#adopt", el).onclick = (e) => act(e.target, async () => { const s2 = await api("/sites", { body: { url: scan.url } }); location.hash = "#/site/" + s2.id + "/connect"; });
+    if ($("#rescan", el)) $("#rescan", el).onclick = (e) => act(e.target, async () => { await api(`/sites/${site.id}/scan`, { body: {} }); route(); });
+    if ($("#autopilot", el)) $("#autopilot", el).onclick = (e) => act(e.target, async () => {
+      const r = await api(`/sites/${site.id}/autopilot`, { body: {} }); toast(r.count ? `${r.count} fixes started or sent for approval` : "Nothing to fix automatically right now"); setTimeout(route, 1200); });
+  }
+
+  function compareCard(c, G) {
+    const d = c.score_delta;
+    return `<div class="card" style="margin-top:16px"><div class="row between"><h2>What changed since the last check</h2><span class="mut small">${new Date(c.previous_date * 1000).toLocaleDateString()}</span></div>
+      <div class="grid g3" style="margin-top:14px">
+        <div><div class="label">Score</div><div style="font:700 26px var(--display)" class="${d >= 0 ? "c-good" : "c-bad"}">${d > 0 ? "+" : ""}${d}</div><div class="small mut">Grade ${esc(c.previous_grade)} → ${esc(G ? G.grade.letter : "")}</div></div>
+        <div><div class="label">Resolved (${c.resolved.length})</div>${c.resolved.slice(0, 5).map((r) => `<div class="small c-good">✓ ${esc(r.title)}</div>`).join("") || '<div class="small mut">None</div>'}</div>
+        <div><div class="label">New (${c.new.length})</div>${c.new.slice(0, 5).map((r) => `<div class="small"><span class="pri ${r.priority}">${r.priority}</span> ${esc(r.title)}</div>`).join("") || '<div class="small mut">None</div>'}</div></div></div>`;
+  }
+
+  function insightCards(G) {
+    const cwv = G.cwv;
+    const fmt = (m) => (m.value == null ? "–" : m.unit === "ms" ? (m.value >= 1000 ? (m.value / 1000).toFixed(1) + " s" : Math.round(m.value) + " ms") : m.value);
+    const rc = { good: "green", "needs improvement": "amber", poor: "red" };
+    const icon = { pass: ['<span class="c-good">✓</span>', ""], fail: ['<span class="c-bad">✕</span>', ""], "n/a": ["–", "mut"], unknown: ["?", "mut"] };
+    return `<div class="grid g-main" style="margin-top:16px">
+      <div class="card"><div class="row between"><h2>Core Web Vitals</h2>${cwv.passed ? pill("green", "Passed") : cwv.passed === false ? pill("red", "Not passed") : pill("", "Not measured")}</div>
+        <p class="mut small">Google's page-experience metrics. They affect search ranking and how many visitors stay. Source: ${esc(cwv.source)}.</p>
+        ${cwv.metrics.map((m) => `<div class="checkrow"><span><b>${esc(m.name)}</b><br><span class="mut small">${esc(m.what)} Target ${esc(m.target)}.</span></span>
+          <span class="row" style="gap:8px;flex-wrap:nowrap"><b>${fmt(m)}</b>${m.rating ? pill(rc[m.rating], m.rating) : ""}</span></div>`).join("")}</div>
+      <div class="card"><h2>Quick wins</h2><p class="mut small">Biggest improvement for the least effort.</p>
+        ${G.quick_wins.map((q) => `<div class="checkrow"><span><span class="pri ${q.priority}">${q.priority}</span> <b>${esc(q.title)}</b><br><span class="mut small">${esc(q.action)}</span></span>
+          <span class="small mut" style="white-space:nowrap">${esc(q.effort || "")}${q.agent ? " · agent" : ""}</span></div>`).join("") || '<div class="empty">Nothing quick left</div>'}</div></div>
+      <div class="card" style="margin-top:16px"><div class="row between"><h2>Parameter checklist</h2><span class="mut small">✓ passed · ✕ failed · – not applicable · ? needs the Connector</span></div>
+        <div class="grid g3" style="margin-top:14px">${Object.entries(G.checklist).map(([k, c]) => `<div class="checklist"><div class="row between"><b>${esc(c.title)}</b>
+          <span class="row" style="gap:6px">${gbadge(gradeOf(G.categories[k] ? G.categories[k].score : null), "sm")}<b>${c.passed}/${c.total}</b></span></div>
+          ${c.items.map((i) => `<div class="ci ${icon[i.status][1]}">${icon[i.status][0]} ${esc(i.label)}</div>`).join("")}</div>`).join("")}</div></div>`;
+  }
+
+  function findingRow(f, site) {
+    const d = f.decision ? DECISION[f.decision.decision] : null;
+    const canFix = site && f.fix && f.decision && ["auto", "approval"].includes(f.decision.decision);
+    const ev = Array.isArray(f.evidence) && f.evidence.length && typeof f.evidence[0] !== "object" ? f.evidence : null;
+    return `<details class="f-row" data-cat="${f.category}"><summary><span class="pri ${f.priority}">${f.priority}</span>
+      <span><b style="font-weight:600">${esc(f.title)}</b><br><span class="mut small">${esc(CAT[f.category])}${d ? " · " + d[1] : ""}</span></span>
+      <span>${f.resolution ? pill("green", f.resolution.label) : canFix ? `<button class="btn sm ${f.decision.decision === "auto" ? "primary" : ""}" data-fix="${esc(f.id)}">Fix</button>` : ""}</span></summary>
+      <div class="body"><div><b>Why it matters.</b> ${esc(f.impact)}</div><div><b>Fix.</b> ${esc(f.action)}</div>
+      ${f.decision ? `<div class="small mut">Policy: ${esc(f.decision.reason)}${f.decision.tier ? " · risk tier " + f.decision.tier : ""}</div>` : ""}
+      ${f.detail ? `<div class="detail mono">${esc(f.detail)}</div>` : ""}${ev ? `<div class="detail mono">${ev.map(esc).join("<br>")}</div>` : ""}
+      ${f.resolution ? `<div class="small">${esc(f.resolution.label)}${f.resolution.note ? ": " + esc(f.resolution.note) : ""} <button class="btn sm" data-reopen="${esc(f.id)}">Reopen</button></div>`
+        : site && f.severity !== "info" ? `<div><button class="btn sm" data-resolve="${esc(f.id)}">Resolve… (false positive / accepted risk)</button></div>` : ""}</div></details>`;
+  }
+
+  function bindFixButtons(el, site) {
+    if (!site) return;
+    // Approving always goes through the preview: see the change, then apply it with a restore point.
+    $$("[data-fix]", el).forEach((b) => (b.onclick = (e) => { e.preventDefault(); e.stopPropagation(); openPreview(site, b.dataset.fix); }));
+    $$("[data-resolve]", el).forEach((b) => (b.onclick = (e) => { e.preventDefault(); e.stopPropagation(); openResolve(site, b.dataset.resolve); }));
+    $$("[data-reopen]", el).forEach((b) => (b.onclick = (e) => { e.preventDefault(); e.stopPropagation(); act(b, async () => {
+      await api(`/sites/${site.id}/findings/${encodeURIComponent(b.dataset.reopen)}/resolve`, { method: "DELETE" }); toast("Reopened"); route(); }); }));
+  }
+
+  // Mark an issue as a false positive or an accepted risk (with a reason, shown in reports).
+  function openResolve(site, fid) {
+    const m = document.createElement("div");
+    m.className = "modal-bg";
+    const close = () => m.parentNode && m.parentNode.removeChild(m);
+    m.innerHTML = `<div class="modal" role="dialog" aria-label="Resolve issue"><div class="row between"><h2>Resolve this issue</h2><button class="btn sm" data-close>✕</button></div>
+      <p class="mut small">Resolved issues leave the score and the Fix center, stay listed under “Resolved by you”, and can be reopened any time.
+      Any fix waiting for approval for this issue is declined. A file marked as a false positive is flagged again if it changes.</p>
+      <label style="display:block;margin:10px 0"><input type="radio" name="st" value="false_positive" checked> <b>False positive</b>: this is not a real problem on this site</label>
+      <label style="display:block;margin:10px 0"><input type="radio" name="st" value="accepted"> <b>Accepted risk</b>: it is real, but we decided not to fix it (for now)</label>
+      <label class="small">Reason (shown in reports)<textarea id="rnote" rows="3" style="width:100%" placeholder="e.g. Encoded constant inside the Hostinger plugin's URI library, checked by our developer"></textarea></label>
+      <div class="row" style="margin-top:14px"><button class="btn primary" data-go>Mark as resolved</button><button class="btn" data-close>Cancel</button></div></div>`;
+    document.body.appendChild(m);
+    m.onclick = (e) => { if (e.target === m) close(); };
+    $$("[data-close]", m).forEach((b) => (b.onclick = close));
+    $("[data-go]", m).onclick = (e) => act(e.target, async () => {
+      await api(`/sites/${site.id}/findings/${encodeURIComponent(fid)}/resolve`, { body: { status: $("input[name=st]:checked", m).value, note: $("#rnote", m).value } });
+      close(); toast("Marked as resolved"); route(); });
+  }
+
+  function wpPanel(wp, scan, site) {
+    const fmap = {}; scan.findings.forEach((f) => { const sl = f.fix?.params?.slug; if (sl) (fmap[sl] = fmap[sl] || []).push(f); });
+    const rows = (wp.plugins || []).map((p) => {
+      const fs = fmap[p.slug] || [];
+      const upd = fs.find((f) => f.fix.playbook === "update_plugin"), del = fs.find((f) => f.fix.playbook === "delete_plugin");
+      const latest = p.update || upd?.fix?.params?.to;
+      return `<tr><td><b>${esc(p.name || p.slug)}</b><div class="mut tiny">${esc(p.slug)}</div></td><td>${esc(p.version || "?")}</td>
+        <td>${latest && latest !== p.version ? `<span class="c-mid">${esc(latest)}</span>` : '<span class="c-good">up to date</span>'}</td>
+        <td>${p.must_use ? pill("", "must-use") : p.active ? pill("green", "active") : pill("amber", "inactive · unused")}</td>
+        <td style="text-align:right">${site && upd && upd.decision && ["auto","approval"].includes(upd.decision.decision) ? `<button class="btn sm" data-fix="${esc(upd.id)}">Update</button>` : ""}
+          ${site && del && del.decision && ["auto","approval"].includes(del.decision.decision) ? `<button class="btn sm danger" data-fix="${esc(del.id)}">Remove</button>` : ""}</td></tr>`;
+    }).join("");
+    const themes = (wp.themes || []).map((t) => `<tr><td><b>${esc(t.name || t.stylesheet)}</b></td><td>${esc(t.version || "?")}</td><td>${t.update ? esc(t.update) : "–"}</td><td>${t.active ? pill("green", "active") : pill("amber", "inactive")}</td><td></td></tr>`).join("");
+    return `<div class="card" style="margin-top:16px"><div class="row between"><h2>WordPress components</h2><span class="mut small">${wp.source === "connector" ? "Exact list from the Connector" : "Detected from the outside — connect to see inactive plugins"}${wp.php ? " · PHP " + esc(wp.php) : ""}</span></div>
+      <table class="t" style="margin-top:10px"><thead><tr><th>Plugin</th><th>Installed</th><th>Latest</th><th>Status</th><th></th></tr></thead><tbody>${rows || '<tr><td colspan="5" class="mut">No plugins detected</td></tr>'}</tbody></table>
+      ${themes ? `<table class="t" style="margin-top:14px"><thead><tr><th>Theme</th><th>Installed</th><th>Update</th><th>Status</th><th></th></tr></thead><tbody>${themes}</tbody></table>` : ""}</div>`;
+  }
+
+  // ---------------------------------------------------------------- site workspace
+  // Grouped: act (overview, fix, proof) · inspect (findings by area) · deliver (reports) · set up
+  const TABS = [["overview", "Overview", "grid"], ["approvals", "Fix center", "wrench"], ["fixes", "Fixes & receipts", "receipt"], "|",
+    ["report", "Health report", "chart"], ["security", "Security & malware", "shield"], ["database", "Database", "db"], ["updates", "Plugins & updates", "box"], ["monitor", "Monitoring", "pulse"], "|",
+    ["reports", "Reports", "file"], "|", ["connect", "Connect WordPress", "plug"], ["settings", "Settings", "gear"]].map((t) => t);
+  const TAB_LIST = TABS.filter((t) => t !== "|");
+  async function viewSite(id, tab) {
+    const d = await api("/sites/" + id);
+    const s = d.site;
+    CHAT.site = s;
+    const running = d.running_scan;
+    const busy = running || d.fixes.some((f) => ["running", "queued"].includes(f.status));
+    const head = `<div class="topbar"><div class="site-head"><div class="fav">${s.last_score != null ? gradeOf(s.last_score) : esc((s.name || "?")[0])}</div><div><h1>${esc(s.name)}</h1><div class="sub">
+        ${s.connector.connected ? `<span class="pill green"><span class="dot g"></span>${s.autonomy === "autopilot" ? "Protected · Autopilot" : "Connected"} · last check ${ago(s.last_check || s.last_scan)}</span>` : `<span class="pill amber">Outside scan only · connect WordPress to enable fixes</span>`}
+        <a class="small" href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.url)} ↗</a></div></div></div>
+      <div class="row"><button class="btn primary" id="scanbtn" ${running ? "disabled" : ""}>${running ? '<span class="spin"></span> Checking…' : "Run health check"}</button>
+        ${d.scan ? `<a class="btn" href="#/site/${id}/report">View report</a>` : ""}</div></div>
+      <nav class="tabs">${TABS.map((t) => t === "|" ? '<span class="tsep"></span>' : `<a class="${tab === t[0] ? "on" : ""}" href="#/site/${id}/${t[0]}">${svg(t[2])}${t[1]}${t[0] === "approvals" && d.approvals.length ? `<span class="count">${d.approvals.length}</span>` : ""}</a>`).join("")}</nav>`;
+    let body = "";
+    if (tab === "overview") body = siteOverview(d);
+    else if (tab === "report") body = d.scan ? '<div id="rep"></div>' : running ? '<div id="prog"></div>' : '<div class="empty">No health check yet.</div>';
+    else if (tab === "approvals") body = approvalsTab(d);
+    else if (tab === "security") body = '<div id="sec"><div class="empty"><span class="spin"></span> Loading the security center…</div></div>';
+    else if (tab === "database") body = '<div id="dbt"><div class="empty"><span class="spin"></span> Reading the database…</div></div>';
+    else if (tab === "fixes") body = fixesTab(d);
+    else if (tab === "updates") body = d.scan ? '<div id="upd"></div>' : '<div class="empty">Run a health check first.</div>';
+    else if (tab === "monitor") body = monitorTab(d);
+    else if (tab === "connect") body = connectTab(d);
+    else if (tab === "settings") body = settingsTab(d);
+    else if (tab === "reports") body = '<div id="reps"><div class="empty"><span class="spin"></span></div></div>';
+    const pv = pluginOutdated(s.connector)
+      ? `<div class="notice warn" style="margin-bottom:16px"><b>Update the iSigma Connector</b> on this site (installed ${esc(s.connector.plugin_version)}, latest ${esc(H.latest_plugin)}) to enable the malware scan, firewall, previews and the wp-admin widget.
+         <a href="/api/download/connector.zip">Download the new zip</a>, then in WordPress → Plugins → Add New → Upload, choose <b>Replace current with uploaded</b>.</div>` : "";
+    view().innerHTML = head + pv + (running && tab !== "report" ? `<div class="notice" style="margin-bottom:16px"><span class="spin"></span> Health check running: ${esc(running.step)} (${running.progress || 0}%)</div>` : "") + body;
+    $("#scanbtn").onclick = (e) => act(e.target, async () => { await api(`/sites/${id}/scan`, { body: {} }); toast("Health check started"); viewSite(id, tab); });
+    if (tab === "report" && d.scan) renderReport(d.scan, s, $("#rep"));
+    if (tab === "report" && !d.scan && running) renderProgress(running, $("#prog"));
+    if (tab === "updates" && d.scan) { $("#upd").innerHTML = d.scan.wp?.is_wp ? wpPanel(d.scan.wp, d.scan, s) : '<div class="empty">This site does not look like WordPress.</div>'; bindFixButtons($("#upd"), s); }
+    bindSiteTab(d, tab);
+    // Tabs that load more data: never leave a spinner forever, show what went wrong instead.
+    const fail = (sel) => (e) => { const el = $(sel); if (el) el.innerHTML = `<div class="notice bad">${esc(e.message)}</div>`; };
+    if (tab === "reports") reportsTab(d).catch(fail("#reps"));
+    if (tab === "security") securityTab(d).catch(fail("#sec"));
+    if (tab === "database") databaseTab(d).catch(fail("#dbt"));
+    if (tab === "approvals") bindFixCenter(d);
+    if (tab === "monitor") bindMonitor(d);
+    if (busy) POLL = setTimeout(() => { if ((location.hash || "").startsWith("#/site/" + id) && !$(".modal-bg")) viewSite(id, tab); }, running ? 2500 : 2500);
+  }
+
+  function siteOverview(d) {
+    const s = d.site, sc = d.scan, m = sc?.metrics || {};
+    const first = s.first_score, now = s.last_score;
+    const hist = d.history.filter((h) => h.lcp).slice(-8);
+    const maxL = Math.max(5000, ...hist.map((h) => h.lcp));
+    const cells = d.checks_24h.slice(-24);
+    const fixedMonth = d.fixes.filter((f) => f.created > Date.now() / 1000 - 31 * 86400);
+    const steps = [
+      [!!sc, "Run the first health check", "Find what is wrong, graded A–F", `#/site/${s.id}/report`],
+      [!!s.connector.connected, "Connect WordPress", "Install the free iSigma Connector and paste the Site Key", `#/site/${s.id}/connect`],
+      [s.connector.writes_allowed === true, "Allow fixes in WordPress", "WP Admin → Settings → iSigma Connector → Allow iSigma to apply fixes", `#/site/${s.id}/connect`],
+      [!!s.connector.connected && !pluginOutdated(s.connector), "Keep the Connector up to date", `Version ${H.latest_plugin || ""} writes design fixes into Elementor and Additional CSS`, `#/site/${s.id}/connect`],
+      [d.fixes.some((f) => f.status === "verified"), "Approve your first fix", "Preview it, approve it, watch it get verified", `#/site/${s.id}/approvals`],
+    ];
+    const doneN = steps.filter((x) => x[0]).length;
+    const onboarding = doneN < steps.length ? `<div class="card onboard"><div class="ob-ring" style="--p:${(doneN / steps.length) * 100}"><b>${doneN}/${steps.length}</b></div>
+      <div style="min-width:0"><h2>Get ${esc(s.name)} fully protected</h2><p class="mut small" style="margin:4px 0 12px">Finish these steps and the agent can fix issues inside WordPress for you.</p>
+      <div class="ob-steps">${steps.map(([ok, t, sub, href], i) => `<a class="ob ${ok ? "done" : i === steps.findIndex((x) => !x[0]) ? "next" : ""}" href="${href}"><i>${ok ? "✓" : i + 1}</i><span><b>${t}</b><small>${esc(sub)}</small></span></a>`).join("")}</div></div></div>` : "";
+    return `${onboarding}
+      ${!s.connector.connected ? `<div class="notice warn" style="margin-bottom:16px"><b>Connect WordPress to let the agent fix things.</b> Right now iSigma can only look from the outside. <a href="#/site/${s.id}/connect">Connect in 2 minutes →</a></div>` : ""}
+      <div class="grid g4">
+        <div class="card stat"><div class="row between"><div class="label">Health score</div>${now != null ? gbadge(gradeOf(now), "sm") : ""}</div><div class="big">${now ?? "–"}<small> / 100</small></div>
+          <div class="small ${now != null && first != null && now >= first ? "c-good" : "mut"}">${now != null && first != null ? (now - first > 0 ? `Up ${now - first} since you joined` : now === first ? "First check" : `Down ${first - now} since you joined`) : "Run a check"}</div></div>
+        <div class="card stat"><div class="label">Key-page checks passed</div><div class="big">${d.checks_passed}<small> of ${d.checks_total}</small></div><div class="small mut">Last 30 days, every ${s.monitor_minutes || 15} min</div></div>
+        <div class="card stat"><div class="label">Site online</div><div class="big">${d.uptime != null ? d.uptime + "%" : "–"}</div><div class="small mut">Last 30 days</div></div>
+        <div class="card stat"><div class="label">Main content on phones</div><div class="big">${m.lcp_mobile_ms ? (m.lcp_mobile_ms / 1000).toFixed(1) + " s" : "–"}</div>
+          <div class="small ${m.lcp_mobile_ms && m.lcp_mobile_ms <= 2500 ? "c-good" : "c-mid"}">${hist.length > 1 ? `Was ${(hist[0].lcp / 1000).toFixed(1)} s · ` : ""}target 2.5 s</div></div>
+      </div>
+      <div class="grid g-main" style="margin-top:16px">
+        <div class="card"><div class="row between"><h2>Needs your decision</h2><span class="mut small">Fixes wait here until you approve</span></div>
+          <div style="margin-top:16px">${d.approvals.length ? d.approvals.slice(0, 4).map(decisionCard).join("") : `<div class="empty">Nothing waiting for you. ${sc && s.connector.connected ? `<br><button class="btn sm green" id="autopilot2" style="margin-top:12px">Fix all safe issues now</button>` : ""}</div>`}</div></div>
+        <div class="stack">
+          <div class="card"><h2>Key-page checks, last 24 hours</h2>
+            <div class="cells" style="margin-top:16px">${(cells.length ? cells : []).map((c) => `<div class="${c.ok ? "ok" : "bad"}" title="${esc(new Date(c.t * 1000).toLocaleString())} ${esc(c.detail || "OK")}"></div>`).join("")}${Array(Math.max(0, 24 - cells.length)).fill("<div></div>").join("")}</div>
+            <div class="legend"><span><i style="background:var(--green)"></i>Pages loaded</span><span><i style="background:var(--orange)"></i>Failure</span><span><i style="background:var(--gray-l)"></i>No data yet</span></div>
+            <p class="small mut" style="margin:0">${d.incidents[0] ? `Last incident ${ago(d.incidents[0].opened)}: ${esc(d.incidents[0].detail)} ${d.incidents[0].fix_id ? `<a href="#/fix/${d.incidents[0].fix_id}">View the fix receipt</a>` : ""}` : "No incidents recorded."}</p></div>
+          <div class="card"><div class="row between"><h2>Phone speed by health check</h2><span class="mut small">Seconds until the main content shows</span></div>
+            ${hist.length ? `<div class="chart">${hist.map((h) => `<div class="col"><span>${(h.lcp / 1000).toFixed(1)}</span><i style="height:${Math.max(6, (h.lcp / maxL) * 100)}%;background:${h.lcp <= 2500 ? "var(--green)" : "#e9a25b"}"></i></div>`).join("")}</div>
+              <div class="row between tiny mut" style="margin-top:6px">${hist.map((h) => `<span>${date(h.t)}</span>`).join("")}</div>` : '<div class="empty">Speed history appears after the first checks.</div>'}</div>
+        </div></div>
+      <div class="card" style="margin-top:16px"><h2>What we fixed this month</h2>
+        ${fixedMonth.length ? `<table class="t" style="margin-top:12px"><thead><tr><th>Date</th><th>What we did</th><th>Result</th><th>Proof</th></tr></thead><tbody>
+          ${fixedMonth.slice(0, 12).map((f) => `<tr><td>${date(f.created)}</td><td>${esc(f.change)}</td><td>${statusPill(f.status)} <span class="mut small">${f.duration ? f.duration + " s" : ""}</span></td><td><a href="#/fix/${f.id}">Receipt</a></td></tr>`).join("")}</tbody></table>`
+          : '<div class="empty">No fixes yet this month.</div>'}</div>
+      <div class="card" style="margin-top:16px"><h2>Agent activity</h2><div class="log" style="margin-top:8px">${d.events.slice(0, 14).map((e) => `<div><span class="t">${date(e.created)} ${time(e.created)}</span><span class="${esc(e.kind)}">${esc(e.msg)}${e.fix_id ? ` · <a href="#/fix/${e.fix_id}">receipt</a>` : ""}</span></div>`).join("") || '<div class="mut">Nothing yet.</div>'}</div></div>`;
+  }
+
+  function decisionCard(f) {
+    return `<div class="dec"><div class="row between"><h3>${esc(f.title)}</h3>${pill(f.severity === "critical" || f.severity === "high" ? "red" : "amber", f.tier === "L2" ? "Higher risk" : "Needs approval")}</div>
+      <p><b>Change:</b> ${esc(f.change)}. ${esc(f.impact || "")}<br><span class="mut small">${esc(f.reason)}</span></p>
+      <div class="row"><button class="btn primary sm" data-approve="${f.id}">Approve</button><button class="btn sm" data-reject="${f.id}">Decline</button><a class="btn sm" href="#/fix/${f.id}">Details</a></div></div>`;
+  }
+
+  const fixable = (f) => f.fix && f.decision && ["auto", "approval"].includes(f.decision.decision);
+
+  function approvalsTab(d) {
+    const s = d.site, sc = d.scan;
+    const fs = sc ? sc.findings.filter((f) => f.fix && f.decision && !f.resolution) : [];
+    const resolvedList = sc ? sc.findings.filter((f) => f.resolution) : [];
+    const blocked = fs.filter((f) => !fixable(f));
+    const why = [];
+    if (!s.connector.connected) why.push(`The iSigma Connector is not connected. <a href="#/site/${s.id}/connect">Connect WordPress →</a>`);
+    else if (s.connector.writes_allowed === false) why.push(`<b>Fixes are switched off in WordPress.</b> Open <a target="_blank" rel="noopener" href="${esc(s.url)}/wp-admin/options-general.php?page=isigma">WP Admin → Settings → iSigma Connector ↗</a>, tick <b>Allow iSigma to apply fixes</b>, press Save, then press <b>Run health check</b> here.`);
+    if (pluginOutdated(s.connector)) why.push(`The Connector on the site is ${esc(s.connector.plugin_version || "old")}; version ${esc(H.latest_plugin)} adds the newest fixes (design patches, database optimization, clearer update errors, fewer false malware alarms). <a href="/api/download/connector.zip">Download it</a> and upload it with “Replace current with uploaded”.`);
+    const done = {};
+    d.fixes.forEach((x) => { if (!done[x.finding_id]) done[x.finding_id] = x; });
+    const open = fs.filter((f) => !done[f.id] || !["verified", "running", "queued"].includes(done[f.id].status));
+    const ready = open.filter(fixable);
+    const manual = sc ? sc.findings.filter((f) => f.severity !== "info" && !f.fix && !f.resolution) : [];
+    const row = (f) => {
+      const st = done[f.id];
+      const ok = fixable(f);
+      const busy = (st && ["running", "queued"].includes(st.status)) || !ok;
+      const live = st && ["running", "queued"].includes(st.status);
+      return `<div class="fx-row ${live ? "running" : ""}"><label class="chk"><input type="checkbox" data-sel="${esc(f.id)}" ${busy ? "disabled" : ""}></label>
+        <span class="pri ${f.priority}">${f.priority}</span>
+        <div class="fx-main"><b>${esc(f.title)}</b><div class="small mut">${esc(f.change || f.action)}</div>
+          ${f.last_attempt ? `<div class="attempt"><b>${f.last_attempt.status === "rolled_back" ? "Last try was rolled back" : "Last try failed"} ${ago(f.last_attempt.time)}:</b> ${esc(f.last_attempt.message)}
+            <div><b>What to do:</b> ${esc(f.last_attempt.hint)} <a href="#/fix/${esc(f.last_attempt.fix_id)}">Receipt →</a></div>
+            <div class="tiny mut">Autopilot will not retry this on its own for 7 days.</div></div>` : ""}</div>
+        <div class="row fx-acts">${f.decision.tier === "L2" ? pill("amber", "Higher risk") : pill("green", "Low risk")}
+          ${live ? `<a href="#/fix/${esc(st.id)}" style="text-decoration:none">${fixProgress(st, true)}</a>` : st && !(f.last_attempt && st.id === f.last_attempt.fix_id) ? statusPill(st.status) : ""}
+          <button class="btn sm" data-resolve="${esc(f.id)}" title="False positive or accepted risk">Resolve…</button>
+          ${ok ? `<button class="btn sm primary" data-fix="${esc(f.id)}" ${busy ? "disabled" : ""}>${f.last_attempt ? "Retry (preview first)" : st && st.status === "awaiting_approval" ? "Preview &amp; approve (waiting)" : "Preview &amp; approve"}</button>`
+               : `<span class="small mut" title="${esc(f.decision.reason)}">Blocked: ${esc(f.decision.reason)}</span>`}</div></div>`;
+    };
+    const groups = Object.keys(CAT).map((c) => {
+      const items = open.filter((f) => f.category === c);
+      return items.length ? `<div class="fx-group"><div class="row between"><h3>${CAT[c]} <span class="mut small">(${items.length})</span></h3>
+        <button class="btn sm" data-selcat="${c}">Select all in ${esc(CAT[c])}</button></div>${items.map(row).join("")}</div>` : "";
+    }).join("");
+    return `${!s.connector.connected ? `<div class="notice warn" style="margin-bottom:16px"><b>Connect WordPress first.</b> Until the iSigma Connector is installed the agent can only report. <a href="#/site/${s.id}/connect">Connect →</a></div>` : ""}
+      ${d.approvals.length ? `<div class="card" style="margin-bottom:16px"><div class="row between"><h2>Waiting for your approval (${d.approvals.length})</h2>
+        <button class="btn primary" id="apwait">Approve all waiting</button></div>${d.approvals.map(decisionCard).join("")}</div>` : ""}
+      <div class="card"><div class="row between" style="align-items:flex-start"><div><h2>Fix center</h2>
+        <p class="mut small" style="max-width:620px">Pick what the agent fixes. Nothing runs until you approve. Each fix: <b>restore point → change → checks on your key pages
+        (and official-file check for updates) → kept, or rolled back automatically</b>. Use <b>Preview</b> to see the effect first.</p></div>
+        <div class="row"><span class="mut small" id="selcount">0 selected</span><button class="btn" id="apsel" disabled>Approve selected</button>
+          <button class="btn primary" id="apall" ${ready.length ? "" : "disabled"}>Approve all (${ready.length})</button></div></div>
+        ${why.length ? `<div class="notice warn" style="margin-top:14px"><b>${blocked.length ? `Why ${blocked.length} fix${blocked.length === 1 ? " is" : "es are"} blocked:` : "Good to know before you approve:"}</b><ul style="margin:6px 0 0 18px">${why.map((w) => `<li>${w}</li>`).join("")}</ul></div>` : ""}
+        ${groups || `<div class="empty">${sc ? "Nothing left for the agent to fix." : "Run a health check first."}</div>`}</div>
+      ${manual.length ? `<details class="card" style="margin-top:16px"><summary style="cursor:pointer"><b>Needs you or an expert (${manual.length})</b>
+        <span class="mut small"> · DNS, hosting, content or code changes the agent never makes on its own</span></summary>
+        <div style="margin-top:12px">${manual.map((f) => `<div class="fx-row"><span></span><span class="pri ${f.priority}">${f.priority}</span>
+          <div class="fx-main"><b>${esc(f.title)}</b><div class="small mut">${esc(f.action)}</div></div>
+          <div class="row fx-acts"><span class="small mut">${esc(f.decision ? (DECISION[f.decision.decision] || ["", ""])[1] : "")}</span><button class="btn sm" data-resolve="${esc(f.id)}">Resolve…</button></div></div>`).join("")}</div></details>` : ""}
+      ${resolvedList.length ? `<details class="card" style="margin-top:16px"><summary style="cursor:pointer"><b>Resolved by you (${resolvedList.length})</b>
+        <span class="mut small"> · false positives and accepted risks: not counted in the score, listed in reports</span></summary>
+        <div style="margin-top:12px">${resolvedList.map((f) => `<div class="fx-row"><span></span><span class="pri ${f.priority}">${f.priority}</span>
+          <div class="fx-main"><b>${esc(f.title)}</b><div class="small mut">${esc(f.resolution.label)}${f.resolution.note ? ": " + esc(f.resolution.note) : ""} · ${ago(f.resolution.time)}</div></div>
+          <div class="row fx-acts"><button class="btn sm" data-reopen="${esc(f.id)}">Reopen</button></div></div>`).join("")}</div></details>` : ""}`;
+  }
+
+  function bindFixCenter(d) {
+    const s = d.site;
+    const sel = () => $$("[data-sel]:checked").map((c) => c.dataset.sel);
+    const bar = document.createElement("div");
+    bar.className = "selbar"; bar.innerHTML = `<span id="sbn"></span><button class="btn sm ghost" id="sbclear">Clear</button><button class="btn sm primary" id="sbgo">Approve selected</button>`;
+    view().appendChild(bar);
+    const upd = () => { const n = sel().length; $("#selcount").textContent = n + " selected"; $("#apsel").disabled = !n; $("#apsel").textContent = n ? `Approve selected (${n})` : "Approve selected";
+      bar.classList.toggle("on", n > 0); $("#sbn", bar).innerHTML = `<b>${n}</b> fix${n === 1 ? "" : "es"} selected`; };
+    $("#sbclear", bar).onclick = () => { $$("[data-sel]:checked").forEach((c) => (c.checked = false)); upd(); };
+    $("#sbgo", bar).onclick = () => $("#apsel").click();
+    $$("[data-sel]").forEach((c) => (c.onchange = upd));
+    $$("[data-selcat]").forEach((b) => (b.onclick = () => { $$(`.fx-group`).forEach((g) => { if (g.contains(b)) $$("[data-sel]:not(:disabled)", g).forEach((c) => (c.checked = true)); }); upd(); }));
+    const batch = async (body, btn) => act(btn, async () => {
+      const r = await api(`/sites/${s.id}/fixes/batch`, { body });
+      const ids = r.started.map((x) => x.fix_id).filter(Boolean);
+      if (ids.length) progressModal(`${ids.length} fix${ids.length > 1 ? "es" : ""} approved: running one by one`, ids, s.id);
+      if (r.skipped.length) toast(`${r.skipped.length} skipped: ${r.skipped[0].reason || "not allowed"}`, 5000);
+      if (!ids.length) viewSite(s.id, "approvals");
+    });
+    const findingsById = Object.fromEntries((d.scan ? d.scan.findings : []).map((f) => [f.id, f]));
+    const confirmBatch = (ids, body, btn) => {
+      const seenFix = new Set();  // several issues can share one fix (e.g. one "SEO basics" setting): list it once
+      const items = ids.map((i) => findingsById[i]).filter((f) => {
+        if (!f || !fixable(f)) return false;
+        const k = JSON.stringify([f.fix.playbook, f.fix.params]);
+        if (seenFix.has(k)) return false;
+        seenFix.add(k);
+        return true;
+      });
+      if (!items.length) return toast("Nothing selected can be fixed right now", 4000, "warn");
+      approveFlow(s.id, { title: `Approve ${items.length} fix${items.length === 1 ? "" : "es"}?`, ok: `Approve ${items.length} and fix`,
+        items: items.map((f) => ({ change: f.change || f.title, note: `(${CAT[f.category]}${f.decision.tier === "L2" ? ", higher risk" : ""})` })),
+        run: async () => {
+          const r = await api(`/sites/${s.id}/fixes/batch`, { body });
+          if (r.skipped.length) toast(`${r.skipped.length} skipped: ${r.skipped[0].reason || "not allowed"}`, 6000, "warn");
+          return r.started.map((x) => x.fix_id).filter(Boolean);
+        } });
+    };
+    if ($("#apsel")) $("#apsel").onclick = (e) => confirmBatch(sel(), { finding_ids: sel() }, e.target);
+    if ($("#apall")) $("#apall").onclick = (e) => confirmBatch(Object.values(findingsById).filter(fixable).map((f) => f.id), { all: true }, e.target);
+    if ($("#apwait")) $("#apwait").onclick = () => approveFlow(s.id, { title: `Approve all ${d.approvals.length} waiting fixes?`, items: d.approvals.map((x) => ({ change: x.change || x.title })),
+      ok: `Approve ${d.approvals.length} and fix`, run: async () => { const r = await api(`/sites/${s.id}/approvals/approve-all`, { body: {} }); return r.approved ? d.approvals.map((x) => x.id) : []; } });
+    $$("[data-preview]").forEach((b) => (b.onclick = () => openPreview(s, b.dataset.preview)));
+    bindFixButtons(view(), s);
+  }
+
+  async function openPreview(site, fid, custom) {
+    const pvPath = custom ? `/sites/${site.id}/database/preview` : `/sites/${site.id}/findings/${encodeURIComponent(fid)}/preview`;
+    const fixPath = custom ? `/sites/${site.id}/database/fix` : `/sites/${site.id}/findings/${encodeURIComponent(fid)}/fix`;
+    const m = document.createElement("div");
+    m.className = "modal-bg";
+    m.innerHTML = `<div class="modal" role="dialog" aria-label="Fix preview"><div class="empty"><span class="spin"></span><p>Preparing the preview… loading your key pages with and without the change (up to a minute).</p></div></div>`;
+    document.body.appendChild(m);
+    m.onclick = (e) => { if (e.target === m) m.remove(); };
+    try {
+      const p = await api(pvPath, { body: custom || {} });
+      const shot = (o, k) => (o && o[k] ? `<div class="shot"><img src="${esc(o[k])}" alt=""></div>` : "");
+      const modeTxt = { "live-preview": ["green", "Live preview (only you can see it)"], staging: ["blue", "Tested on the staging copy"], "dry-run": ["", "Dry run (what will happen)"] }[p.mode];
+      $(".modal", m).innerHTML = `<div class="row between"><h2>${esc(p.change)}</h2><button class="btn sm" data-close>✕</button></div>
+        <div class="row" style="margin:10px 0">${pill(modeTxt[0], modeTxt[1])}${p.tier === "L2" ? pill("amber", "Higher risk · approval") : pill("green", "Low risk")}
+          ${p.passed === true ? pill("green", "All checks passed") : p.passed === false ? pill("red", "A check failed: do not approve") : ""}</div>
+        <div class="hs-line" id="pvhs"><span class="spin"></span> Checking the WordPress connection…</div>
+        ${p.explanation ? `<div class="notice" style="margin:8px 0"><b>${H.ai && H.ai.enabled ? "Agent (Claude)" : "Agent"}:</b> ${esc(p.explanation)}</div>` : ""}
+        ${p.note ? `<p class="mut small">${esc(p.note)}</p>` : ""}
+        ${(p.details || []).some((x) => x.startsWith("Where it is written: ")) ? `<h3 style="margin-top:12px">Where the fix is written in WordPress</h3><div class="where">${p.details.filter((x) => x.startsWith("Where it is written: ")).map((x) => `<div>${esc(x.replace("Where it is written: ", ""))}</div>`).join("")}</div>` : ""}
+        ${p.before ? `<div class="grid g2" style="margin:12px 0"><div><div class="label">Now</div>${shot(p.before, "desktop")}</div><div><div class="label">With the fix</div>${shot(p.after, "desktop")}</div>
+          <div>${shot(p.before, "mobile")}</div><div>${shot(p.after, "mobile")}</div></div>` : ""}
+        ${p.checks ? `<h3 style="margin-top:12px">Checks</h3>${p.checks.map((c) => `<div class="checkrow"><span>${esc(c.name)}</span>${pill(c.ok ? "green" : "red", c.result)}</div>`).join("")}` : ""}
+        <h3 style="margin-top:14px">What will change</h3><ul class="small">${p.details.filter((x) => !x.startsWith("Where it is written: ")).map((x) => `<li style="white-space:pre-wrap">${esc(x)}</li>`).join("")}</ul>
+        <h3>How it is applied safely</h3><ol class="small">${p.plan.map((x) => `<li>${esc(x)}</li>`).join("")}</ol>
+        <div class="row" style="margin-top:16px">${["auto", "approval"].includes(p.decision) ? `<button class="btn primary" data-go>Apply fix (restore point first)</button>` : `<span class="small mut">Blocked: ${esc(p.reason)}</span>`}
+          ${p.preview_url ? `<a class="btn" target="_blank" rel="noopener" href="${esc(p.preview_url)}">Open live preview ↗</a>` : ""}<button class="btn" data-close>Close</button></div>`;
+      $$("[data-close]", m).forEach((b) => (b.onclick = () => closeModal(m)));
+      api(`/sites/${site.id}/handshake`, { body: {} }).then((h) => {
+        const el = $("#pvhs", m); if (!el) return;
+        el.className = "hs-line " + (h.ok ? "ok" : "bad");
+        el.innerHTML = h.ok ? `${svg("link")} Connected live to WordPress ${esc(h.wp_version || "")} · Connector ${esc(h.plugin_version)} · fixes allowed${h.native && h.native.elementor ? " · Elementor " + esc(h.native.elementor_ver || "") : ""} · ${h.latency_ms} ms`
+          : `${svg("link")} ${esc(h.problem || "Not connected")}`;
+        if (!h.ok && $("[data-go]", m)) $("[data-go]", m).disabled = true;
+      }).catch(() => { const el = $("#pvhs", m); if (el) el.remove(); });
+      if ($("[data-go]", m)) $("[data-go]", m).onclick = (e) => act(e.target, async () => {
+        const r = await api(fixPath, { body: custom || {} });
+        if (!r.id) { toast((r.decision && r.decision.reason) || "This fix is not allowed right now"); return; }
+        m.remove();
+        if (r.status === "awaiting_approval") { toast("Sent for approval"); route(); return; }
+        progressModal("Applying the fix", [r.id], site.id); });
+    } catch (e) { $(".modal", m).innerHTML = `<div class="notice bad">${esc(e.message)}</div><button class="btn" style="margin-top:12px" data-close>Close</button>`; $$("[data-close]", m).forEach((b) => (b.onclick = () => m.remove())); }
+  }
+
+  // ---------------------------------------------------------------- security center
+  async function securityTab(d) {
+    const s = d.site, el = $("#sec");
+    const r = await api(`/sites/${s.id}/security`);
+    const sc = d.scan || {};
+    const mal = sc.malware || {};
+    const bl = mal.blacklists || {};
+    const ms = s.malware_scan || {};
+    const st = r.stats || {};
+    const malF = (sc.findings || []).filter((f) => f.category === "malware");
+    const g = sc.grades ? sc.grades.categories.malware : null;
+    const blRow = (name, v, how) => `<div class="checkrow"><span><b>${name}</b><br><span class="mut small">${how}</span></span>${
+      v == null ? pill("", "not checked") : v.listed ? pill("red", "LISTED") : pill("green", "Clean")}</div>`;
+    const tog = (k, label, on) => `<div class="checkrow"><span><b>${label}</b></span>${on ? pill("green", "On") : pill("", "Off")}
+      ${r.connected ? `<button class="btn sm ${on ? "" : "primary"}" data-toggle="${k}" data-val="${on ? 0 : 1}">${on ? "Turn off" : "Turn on"}</button>` : ""}</div>`;
+    el.innerHTML = `
+      ${!r.connected ? `<div class="notice warn" style="margin-bottom:16px">The outside malware and blacklist check runs for every site. <b>Connect WordPress</b> for the inside scan (core and plugin file integrity, web shells, database), the firewall and login protection. <a href="#/site/${s.id}/connect">Connect →</a></div>` : ""}
+      <div class="grid g4">
+        <div class="card stat"><div class="row between"><div class="label">Malware</div>${g ? gbadge(g.grade.letter, "sm") : ""}</div><div class="big">${malF.filter((f) => f.severity !== "info").length}</div><div class="small mut">findings in the last check</div></div>
+        <div class="card stat"><div class="label">Files scanned</div><div class="big">${(mal.inside || {}).files_scanned ?? ((ms.info || {}).inside || {}).files_scanned ?? "–"}</div><div class="small mut">${(mal.inside || {}).core_checked ? (mal.inside.core_checked + " core files verified") : "needs the Connector"}</div></div>
+        <div class="card stat"><div class="label">Attacks blocked (7 days)</div><div class="big">${st.blocked_7d ?? "–"}</div><div class="small mut">${st.firewall ? "firewall on" : "firewall off"}</div></div>
+        <div class="card stat"><div class="label">Login lockouts (7 days)</div><div class="big">${st.lockouts_7d ?? "–"}</div><div class="small mut">${st.limit_login ? "protection on" : "protection off"}</div></div>
+      </div>
+      <div class="grid g-main" style="margin-top:16px">
+        <div class="card"><div class="row between"><h2>Malware scan</h2><button class="btn primary" id="mscan" ${ms.status === "running" ? "disabled" : ""}>${ms.status === "running" ? '<span class="spin"></span> Scanning…' : "Scan for malware now"}</button></div>
+          <p class="mut small">Outside: injected scripts, crypto miners, hidden spam links and iframes, cloaking for Google, redirects, blacklists.
+          ${r.connected ? "Inside: WordPress core and plugin files vs official checksums, web-shell and backdoor signatures, PHP in uploads, hijacked site address, injected database scripts." : ""}</p>
+          ${ms.status === "done" ? `<div class="notice ${ms.clean ? "" : "bad"}" style="margin:10px 0">${ms.clean ? "✓ Last on-demand scan: clean" : `Last on-demand scan found ${ms.findings.length} problems`} · ${ago(ms.finished)}</div>` : ms.status === "error" ? `<div class="notice bad">${esc(ms.error)}</div>` : ""}
+          ${(ms.findings || malF).length ? (ms.findings || malF).map((f) => `<div class="fx-row"><span></span><span class="pri ${f.priority}">${f.priority}</span>
+              <div class="fx-main"><b>${esc(f.title)}</b><div class="small mut">${esc(f.detail || f.action)}</div></div>
+              <div class="row fx-acts">${f.fix && r.connected && sc.findings && sc.findings.some((x) => x.id === f.id) ? `<button class="btn sm" data-preview="${esc(f.id)}">Preview</button><button class="btn sm primary" data-fix="${esc(f.id)}">Clean up</button>` : `<span class="small mut">${esc(f.owner === "expert" ? "Expert task" : "")}</span>`}</div></div>`).join("")
+            : '<div class="empty">No malware found in the last check. ✓</div>'}</div>
+        <div class="stack">
+          <div class="card"><h2>Blacklists</h2>
+            ${blRow("Spamhaus domain blocklist", bl.spamhaus, "Used by email providers and security tools")}
+            ${blRow("Google Safe Browsing", bl.safe_browsing, bl.safe_browsing == null ? "Add GOOGLE_SAFE_BROWSING_KEY in .env to check" : "Used by Chrome, Firefox, Safari")}</div>
+          <div class="card"><h2>Protection</h2>
+            ${tog("firewall", "Web application firewall (blocks SQL injection, XSS, code injection, attack tools)", st.firewall)}
+            ${tog("limit_login", "Login protection (lock an IP after 5 failed logins)", st.limit_login)}
+            ${tog("security_headers", "Browser security headers", (st.toggles || []).includes("security_headers"))}
+            ${tog("disable_xmlrpc", "XML-RPC off (blocks mass password guessing)", (st.toggles || []).includes("disable_xmlrpc"))}
+            ${tog("block_user_enumeration", "Hide usernames", (st.toggles || []).includes("block_user_enumeration"))}
+            <p class="mut small" style="margin:8px 0 0">Each switch runs as a fix: restore point, live checks, automatic rollback.</p></div>
+          ${integrationsCard(sc.integrations, r.connected, s)}</div></div>
+      ${st.recent && st.recent.length ? `<div class="card" style="margin-top:16px"><h2>Recent blocked requests</h2><table class="t"><thead><tr><th>When</th><th>Type</th><th>IP</th><th>Request</th></tr></thead><tbody>
+        ${st.recent.map((x) => `<tr><td>${date(x.time)} ${time(x.time)}</td><td>${esc(x.type === "lockout" ? "login lockout" : (x.rule || "").replace("_", " "))}</td><td class="mono">${esc(x.ip)}</td><td class="mono small">${esc(x.uri)}</td></tr>`).join("")}</tbody></table></div>` : ""}
+      <div class="grid g-main" style="margin-top:16px">
+        <div class="card"><h2>Security events (30 days)</h2><p class="mut small">Every update (yours, the host's automatic ones, the agent's) and every new administrator.</p>
+          ${r.changes.length ? `<table class="t"><tbody>${r.changes.map((c) => `<tr><td class="small">${date(c.time)} ${time(c.time)}</td><td>${c.type === "security" ? pill("red", "security") : pill("", c.type)} ${esc(c.label)}</td><td class="small mut">${esc(c.by)}</td></tr>`).join("")}</tbody></table>` : `<div class="empty">${r.connected ? "No changes recorded." : "Needs the Connector."}</div>`}</div>
+        <div class="card"><h2>Restore points</h2><p class="mut small">Taken before every change. Restore any of them here, or in WordPress → Settings → iSigma Connector.</p>
+          ${r.restore_points.length ? `<table class="t"><tbody>${r.restore_points.map((p) => `<tr><td class="small">${p.time ? date(p.time) + " " + time(p.time) : ""}</td><td>${esc(p.label || p.id)}<div class="tiny mut">${esc((p.type || "").replace("_", " "))}</div></td>
+            <td style="text-align:right">${p.type !== "core" ? `<button class="btn sm" data-restore="${esc(p.id)}">Restore</button>` : ""}</td></tr>`).join("")}</tbody></table>` : `<div class="empty">${r.connected ? "None yet." : "Needs the Connector."}</div>`}</div></div>`;
+    $("#mscan").onclick = (e) => act(e.target, async () => { await api(`/sites/${s.id}/malware-scan`, { body: {} }); toast("Malware scan started"); setTimeout(() => viewSite(s.id, "security"), 1500); });
+    $$("[data-toggle]", el).forEach((b) => (b.onclick = () => act(b, async () => {
+      const x = await api(`/sites/${s.id}/settings-fix`, { body: { setting: b.dataset.toggle, value: b.dataset.val === "1" } });
+      toast(x.status === "awaiting_approval" ? "Sent for approval" : "Applying with a restore point…"); location.hash = "#/fix/" + x.id; })));
+    $$("[data-restore]", el).forEach((b) => (b.onclick = () => act(b, async () => {
+      if (!(await confirmBox("Restore this point?", "The files or settings go back to how they were before that change.", "Restore", true))) return;
+      const x = await api(`/sites/${s.id}/restore-points/${encodeURIComponent(b.dataset.restore)}/restore`, { body: {} }); toast(x.message || "Restored"); securityTab(d); })));
+    $$("[data-preview]", el).forEach((b) => (b.onclick = () => openPreview(s, b.dataset.preview)));
+    bindFixButtons(el, s);
+    if (ms.status === "running") POLL = setTimeout(() => { if (location.hash.endsWith("/security")) viewSite(s.id, "security"); }, 4000);
+  }
+
+  // Security, image and cache plugins already on the site: iSigma works with them, not against them.
+  function integrationsCard(ig, connected, s) {
+    const K = { security: ["red", "🛡"], images: ["green", "🖼"], cache: ["blue", "⚡"], host: ["violet", "🏠"] };
+    if (!ig) return `<div class="card"><h2>Works with your plugins</h2><p class="mut small">${connected
+      ? "Update the iSigma Connector to 1.4 to see Wordfence's findings and your security, image and cache plugins here."
+      : "Connect WordPress to see Wordfence's findings and your security, image and cache plugins here."}</p></div>`;
+    const wf = ig.wordfence, im = ig.images || {}, nat = ig.native || {};
+    const has = (k) => (ig.plugins || []).some((p) => p.kind === k && p.active);
+    return `<div class="card"><h2>Works with your plugins</h2><p class="mut small">iSigma reads what your plugins know and fixes inside WordPress itself.</p>
+      ${(ig.plugins || []).map((p) => `<div class="integ"><span class="ib ico ${K[p.kind][0]}">${K[p.kind][1]}</span><div style="flex:1"><b>${esc(p.name)}</b> <span class="tiny mut">${esc(p.version)}</span>
+        <div class="tiny mut">${p.kind === "security" ? (p.name === "Wordfence" && wf ? `${wf.open} open scan issue${wf.open === 1 ? "" : "s"} · shown in the Fix center` : "second layer next to iSigma's firewall")
+          : p.kind === "images" ? "optimizes new uploads · iSigma handles oversized originals" : p.kind === "cache" ? "purged after every fix" : "detected"}</div></div>${p.active ? pill("green", "active") : pill("", "inactive")}</div>`).join("")}
+      ${!has("security") ? `<div class="integ"><span class="ib ico red">🛡</span><div style="flex:1"><b>No security plugin</b><div class="tiny mut">iSigma's firewall and malware scan protect the site; Wordfence or Sucuri can add a second layer</div></div></div>` : ""}
+      ${!has("images") ? `<div class="integ"><span class="ib ico green">🖼</span><div style="flex:1"><b>No image optimizer</b><div class="tiny mut">${im.oversized ? im.oversized + " oversized images: the agent can optimize them (Fix center)" : "images look fine"}${im.webp_supported ? " · server supports WebP" : ""}</div></div></div>` : ""}
+      <div class="integ"><span class="ib ico blue">✎</span><div style="flex:1"><b>Where design fixes are written</b><div class="tiny mut">${nat.elementor ? "Elementor element settings (" + esc(nat.elementor_ver || "") + ") and " : ""}WordPress Additional CSS${nat.child_theme ? " · child theme active" : ""}</div></div></div>
+      ${wf && wf.issues && wf.issues.length ? `<details style="margin-top:8px"><summary class="small" style="cursor:pointer"><b>Wordfence issues (${wf.open})</b></summary>
+        ${wf.issues.map((i) => `<div class="checkrow small"><span>${esc(i.message)}</span>${pill(i.level === "critical" ? "red" : i.level === "high" ? "amber" : "", i.level)}</div>`).join("")}</details>` : ""}</div>`;
+  }
+
+  // ---------------------------------------------------------------- database optimization
+  async function databaseTab(d) {
+    const s = d.site, el = $("#dbt");
+    const r = await api(`/sites/${s.id}/database`);
+    const a = r.inside || {}, ok = a.ok, wp = a.mode === "wordpress", sum = r.summary || {}, out = r.outside || {};
+    const mb = (x) => (x == null ? "–" : x >= 1024 ? (x / 1024).toFixed(1) + " GB" : (+x).toFixed(x < 10 ? 1 : 0) + " MB");
+    const num = (x) => (x == null ? "–" : (+x).toLocaleString());
+    const OWN = { core: ["", "WordPress core"], plugin: ["green", "in use"], inactive: ["amber", "plugin inactive"], leftover: ["red", "leftover"], unknown: ["", "unknown owner"], archived: ["blue", "archived"] };
+    const old = s.connector.connected && s.connector.plugin_version && vkey(s.connector.plugin_version) < vkey("1.3.0");
+    const fixable = (f) => f.fix && f.decision && ["auto", "approval"].includes(f.decision.decision);
+    const findRow = (f) => `<div class="fx-row"><span></span><span class="pri ${f.priority}">${f.priority}</span>
+        <div class="fx-main"><b>${esc(f.title)}</b><div class="small mut">${esc(f.impact)}</div><div class="small">${esc(f.action)}</div>
+          ${f.detail ? `<div class="tiny mut mono" style="margin-top:4px">${esc(f.detail)}</div>` : ""}</div>
+        <div class="row fx-acts">${fixable(f) ? `${f.decision.tier === "L2" ? pill("amber", "approval") : pill("green", "low risk")}<button class="btn sm primary" data-dbfix="${esc(f.id)}">Preview &amp; approve</button>`
+          : `<span class="small mut">${esc(f.fix ? (f.decision || {}).reason || "" : f.owner === "expert" ? "Developer / expert task" : "Needs you or your host")}</span>`}</div></div>`;
+    const fById = Object.fromEntries((r.findings || []).map((f) => [f.id, f]));
+
+    let notice = "";
+    if (!ok) {
+      if (old) notice = `<div class="notice warn">The iSigma Connector on this site is ${esc(s.connector.plugin_version)}. <b>Version 1.3.0 adds database optimization.</b> <a href="/api/download/connector.zip">Download it</a> and upload it in WordPress with “Replace current with uploaded”, then press <b>Analyze now</b>.</div>`;
+      else if (a.error) notice = `<div class="notice bad">Could not read the database: ${esc(a.error)}</div>`;
+      else if (r.is_wp && !r.connected) notice = `<div class="notice warn">This is a WordPress site. <a href="#/site/${s.id}/connect">Connect WordPress</a> so the agent can analyze and clean the database (with a backup of every removed row).</div>`;
+      else notice = `<div class="notice">For WordPress, connect the iSigma Connector. For any other site (Joomla, Drupal, Magento, PrestaShop, Laravel, custom PHP…) add a <b>read-only</b> MySQL/MariaDB connection below. Until then iSigma measures the database from the outside (how fast uncached pages are built).</div>`;
+    }
+
+    const items = wp ? Object.entries(r.items).map(([k, it]) => {
+      const n = (a.cleanup || {})[k];
+      if (n === null || n === undefined) return "";
+      return `<tr><td><input type="checkbox" data-item="${k}" ${it.default && n > 0 ? "checked" : ""} ${n > 0 ? "" : "disabled"}></td>
+        <td><b>${esc(it.label)}</b><div class="tiny mut">${esc(it.why)}</div></td><td style="text-align:right">${n > 0 ? `<b>${num(n)}</b>` : pill("green", "clean")}</td></tr>`;
+    }).join("") : "";
+
+    const tables = (a.tables || []).slice(0, 80);
+    const tRow = (t) => {
+      const st = OWN[t.status] || ["", t.status || ""];
+      const can = wp && (t.status === "leftover" || t.overhead_mb >= 1 || t.engine === "MyISAM");
+      return `<tr><td>${can ? `<input type="checkbox" data-table="${esc(t.name)}">` : ""}</td><td class="mono small">${esc(t.name)}${t.pk === false ? ` ${pill("amber", "no primary key")}` : ""}</td>
+        <td class="small">${wp ? `${esc(t.owner || "")} ${st[1] ? pill(st[0], st[1]) : ""}` : esc(t.collation || "")}</td><td class="small">${t.engine === "MyISAM" ? pill("amber", "MyISAM") : esc(t.engine)}</td>
+        <td class="small" style="text-align:right">${num(t.rows)}</td><td class="small" style="text-align:right">${mb(t.data_mb + t.index_mb)}</td>
+        <td class="small" style="text-align:right">${t.overhead_mb >= 1 ? `<b>${mb(t.overhead_mb)}</b>` : "–"}</td></tr>`;
+    };
+
+    const al = a.autoload || {};
+    const srv = a.server || {};
+    const dc = r.db_conn || {};
+    const srvOld = (r.findings || []).some((f) => f.id.endsWith("server_old"));
+    const keepCtl = wp ? ` · keep the newest <input id="keep" type="number" min="0" max="50" value="${a.keep_revisions ?? 3}" style="width:54px"> revisions of each page` : "";
+    el.innerHTML = `
+      ${notice ? `<div style="margin-bottom:16px">${notice}</div>` : ""}
+      <div class="grid g4">
+        <div class="card stat"><div class="row between"><div class="label">Database health</div>${sum.grade ? gbadge(sum.grade, "sm") : ""}</div><div class="big">${sum.score ?? "–"}</div><div class="small mut">${ok ? (wp ? "WordPress · via the Connector" : esc(a.platform || "") + " · read-only connection") : "not analyzed yet"}</div></div>
+        <div class="card stat"><div class="label">Database size</div><div class="big">${mb(a.size_mb)}</div><div class="small mut">${ok ? num((a.tables || []).length) + " tables · " + mb(a.overhead_mb) + " reclaimable" : ""}</div></div>
+        <div class="card stat"><div class="label">${wp ? "Removable rows" : "Platform"}</div><div class="big">${wp ? num(sum.clutter_rows) : esc(a.platform || "–")}</div><div class="small mut">${wp ? "revisions, spam, orphaned data…" : ""}</div></div>
+        <div class="card stat"><div class="label">Uncached page build</div><div class="big">${out.ttfb_uncached_ms ? (out.ttfb_uncached_ms / 1000).toFixed(2) + " s" : "–"}</div><div class="small mut">cached ${out.ttfb_cached_ms ? (out.ttfb_cached_ms / 1000).toFixed(2) + " s" : "–"} · ${out.page_cache ? "page cache on" : "no page-cache header"}</div></div>
+      </div>
+      <div class="row between" style="margin:16px 0 4px"><span class="small mut">${r.analyzed ? "Analyzed " + ago(r.analyzed) : ""}${keepCtl}</span>
+        <button class="btn primary" id="dban" ${r.connected || dc.configured ? "" : "disabled"}>Analyze now</button></div>
+
+      ${(r.findings || []).length ? `<div class="card" style="margin-top:12px"><h2>Recommended</h2><p class="mut small">Every agent fix opens a preview first, takes a restore point, and is verified on your key pages afterwards. It is rolled back automatically if anything breaks.</p>
+        ${r.findings.map(findRow).join("")}</div>` : ok ? `<div class="notice" style="margin-top:12px">✓ The database is in good shape. Nothing to fix right now.</div>` : ""}
+
+      ${wp ? `<div class="grid g-main" style="margin-top:16px">
+        <div class="card"><div class="row between"><h2>Clean up</h2><button class="btn primary" id="dbclean">Preview &amp; clean selected</button></div>
+          <p class="mut small">Every removed row is first saved to a compressed backup file on your server: <b>Undo</b> on the receipt puts every row back.</p>
+          <table class="t"><tbody>${items}</tbody></table></div>
+        <div class="stack">
+          <div class="card"><h2>Autoloaded settings</h2><p class="mut small">${num(al.total_kb)} KB in ${num(al.count)} settings load on every page view (aim for under 800 KB). Switching autoload off keeps the value: the plugin still reads it when it needs it.</p>
+            <table class="t"><tbody>${(al.top || []).map((o) => `<tr><td>${o.safe ? `<input type="checkbox" data-opt="${esc(o.name)}" ${["leftover", "inactive"].includes(o.status) || o.kb >= 100 ? "checked" : ""}>` : ""}</td>
+              <td class="mono small">${esc(o.name)}<div class="tiny mut">${esc(o.owner || "unknown owner")} ${o.status && OWN[o.status] && o.status !== "core" ? pill(OWN[o.status][0], OWN[o.status][1]) : ""}</div></td><td class="small" style="text-align:right">${o.kb} KB</td></tr>`).join("")}</tbody></table>
+            <button class="btn" id="dbauto" style="margin-top:10px">Preview: stop autoloading selected</button></div>
+          <div class="card"><h2>Database server</h2>
+            <div class="checkrow"><span>${esc(srv.type || "")} ${esc(srv.version || "")}</span>${pill(srvOld ? "amber" : "green", srvOld ? "update recommended" : "current")}</div>
+            <div class="checkrow"><span>Memory for data (buffer pool)</span><span class="small">${srv.buffer_pool_mb ? srv.buffer_pool_mb + " MB for " + Math.round(srv.innodb_data_mb) + " MB of data" : "not visible"}</span></div>
+            <div class="checkrow"><span>Slow-query log</span>${srv.slow_query_log == null ? pill("", "not visible") : pill(srv.slow_query_log ? "green" : "", srv.slow_query_log ? "on" : "off")}</div></div>
+        </div></div>` : ""}
+
+      ${ok && tables.length ? `<div class="card" style="margin-top:16px"><div class="row between"><h2>Tables</h2>
+          ${wp ? `<div class="row"><button class="btn sm" data-tact="db_optimize_tables">Optimize selected</button><button class="btn sm" data-tact="db_archive_tables">Archive selected leftovers</button><button class="btn sm" data-tact="db_convert_innodb">Convert selected to InnoDB</button></div>` : ""}</div>
+        <p class="mut small">${wp ? "Owner is detected from the table name. Only <b>leftover</b> tables (plugin not installed, nothing written for 30 days) can be archived: they are renamed, never deleted." : "Read-only view: iSigma never changes this database. Each finding above gives the platform's own way to clean it."}</p>
+        <table class="t"><thead><tr><th></th><th>Table</th><th>${wp ? "Owner" : "Collation"}</th><th>Engine</th><th style="text-align:right">Rows</th><th style="text-align:right">Size</th><th style="text-align:right">Reclaimable</th></tr></thead><tbody>${tables.map(tRow).join("")}</tbody></table></div>` : ""}
+
+      ${(a.slow_queries || []).length ? `<div class="card" style="margin-top:16px"><h2>Slowest queries</h2><table class="t"><thead><tr><th>Query</th><th style="text-align:right">Runs</th><th style="text-align:right">Avg</th><th style="text-align:right">Total</th></tr></thead><tbody>
+        ${a.slow_queries.map((q) => `<tr><td class="mono tiny">${esc(q.q)}</td><td class="small" style="text-align:right">${num(q.n)}</td><td class="small" style="text-align:right">${q.avg_ms} ms</td><td class="small" style="text-align:right">${q.total_s} s</td></tr>`).join("")}</tbody></table></div>` : ""}
+
+      ${!wp && !(r.is_wp && r.connected) ? `<div class="card" style="margin-top:16px"><h2>Read-only database connection ${dc.configured ? pill("green", "connected") : ""}</h2>
+        <p class="mut small">For sites that are not WordPress (or WordPress without the Connector). iSigma only runs SELECT and SHOW statements in a read-only session, and the password never leaves the iSigma server. Create a separate read-only user:</p>
+        <pre class="mono tiny" style="white-space:pre-wrap;background:var(--gray-l);padding:10px;border-radius:8px">CREATE USER 'isigma_ro'@'%' IDENTIFIED BY 'a-long-random-password';
+GRANT SELECT, SHOW VIEW ON your_database.* TO 'isigma_ro'@'%';
+GRANT SELECT ON performance_schema.* TO 'isigma_ro'@'%';   -- optional: slowest queries</pre>
+        <form id="dbf" class="grid g3" style="margin-top:10px">
+          <label>Host<input name="host" value="${esc(dc.host || "")}" placeholder="db.example.com" required></label>
+          <label>Port<input name="port" type="number" value="3306"></label>
+          <label>Database<input name="database" value="${esc(dc.database || "")}" required></label>
+          <label>User<input name="user" value="${esc(dc.user || "")}" required></label>
+          <label>Password<input name="password" type="password" placeholder="${dc.configured ? "(unchanged)" : ""}" autocomplete="new-password"></label>
+          <label class="row" style="align-items:center;gap:6px;margin-top:22px"><input name="ssl" type="checkbox"> Use SSL</label>
+          <div class="row"><button class="btn primary">${dc.configured ? "Save and re-test" : "Test and save"}</button>${dc.configured ? `<button type="button" class="btn" id="dbdisc">Remove</button>` : ""}</div>
+        </form>
+        <p class="tiny mut" style="margin-top:8px">Many hosts block remote database access: allow the iSigma server's IP in the hosting panel (cPanel → Remote MySQL), or run iSigma on the same server.</p></div>` : ""}`;
+
+    $("#dban").onclick = (e) => act(e.target, async () => { await api(`/sites/${s.id}/database/analyze`, { body: { keep_revisions: $("#keep") ? +$("#keep").value : 3 } }); toast("Database analyzed"); databaseTab(d); });
+    $$("[data-dbfix]", el).forEach((b) => (b.onclick = () => { const f = fById[b.dataset.dbfix]; openPreview(s, f.id, { playbook: f.fix.playbook, params: f.fix.params }); }));
+    if ($("#dbclean")) $("#dbclean").onclick = () => {
+      const sel = $$("[data-item]:checked", el).map((x) => x.dataset.item);
+      if (!sel.length) return toast("Tick at least one item");
+      openPreview(s, null, { playbook: "db_cleanup", params: { items: sel, keep_revisions: $("#keep") ? +$("#keep").value : 3, counts: Object.fromEntries(sel.map((k) => [k, (a.cleanup || {})[k] || 0])) } });
+    };
+    if ($("#dbauto")) $("#dbauto").onclick = () => {
+      const sel = $$("[data-opt]:checked", el).map((x) => x.dataset.opt);
+      if (!sel.length) return toast("Tick at least one setting");
+      openPreview(s, null, { playbook: "db_autoload_off", params: { options: sel } });
+    };
+    $$("[data-tact]", el).forEach((b) => (b.onclick = () => {
+      const sel = $$("[data-table]:checked", el).map((x) => x.dataset.table);
+      if (!sel.length) return toast("Tick the tables first");
+      openPreview(s, null, { playbook: b.dataset.tact, params: { tables: sel } });
+    }));
+    if ($("#dbf")) $("#dbf").onsubmit = (e) => { e.preventDefault(); const f = e.target; act(f.querySelector("button"), async () => {
+      await api(`/sites/${s.id}/database-connection`, { method: "PUT", body: { host: f.host.value.trim(), port: +f.port.value, database: f.database.value.trim(), user: f.user.value.trim(), password: f.password.value, ssl: f.ssl.checked } });
+      toast("Connected (read-only). Database analyzed."); databaseTab(d); }); };
+    if ($("#dbdisc")) $("#dbdisc").onclick = (e) => act(e.target, async () => { if (!(await confirmBox("Remove the database connection?", "iSigma forgets the read-only database login. Nothing on the database changes.", "Remove", true))) return; await api(`/sites/${s.id}/database-connection`, { method: "DELETE" }); databaseTab(d); });
+  }
+
+  function fixesTab(d) {
+    return `<div class="card"><h2>Fixes and receipts</h2><p class="mut">Every change the agent made, with proof: what changed, the checks it passed and the restore point.</p>
+      ${d.fixes.length ? `<table class="t"><thead><tr><th>When</th><th>Change</th><th>Trigger</th><th>Result</th><th></th></tr></thead><tbody>
+        ${d.fixes.map((f) => `<tr><td>${date(f.created)} ${time(f.created)}</td><td>${esc(f.change)}<div class="mut tiny">${esc(f.title)}</div></td><td>${esc(f.trigger)}</td><td>${statusPill(f.status)}</td><td><a href="#/fix/${f.id}">Receipt →</a></td></tr>`).join("")}</tbody></table>`
+        : '<div class="empty">No fixes yet. Open the health report and press Fix, or let Autopilot run.</div>'}</div>`;
+  }
+
+  function monitorTab(d) {
+    const cells = d.checks_24h;
+    const s = d.site, sc = d.scan || {};
+    const ms = cells.map((c) => c.ms || 0), mx = Math.max(500, ...ms);
+    const pts = ms.map((v, i) => `${(i / Math.max(1, ms.length - 1)) * 100},${40 - (v / mx) * 38}`).join(" ");
+    const tls = (sc.security_info || {}).tls || {}, dom = (sc.email || {}).domain_expiry || {};
+    const settings = `<div class="card" style="margin-top:16px"><h2>Monitoring and alerts</h2>
+      <p class="mut small">Like UptimeRobot: checks your key pages on a schedule and alerts you when something breaks or comes back.</p>
+      <form id="monf" class="grid g2" style="margin-top:12px">
+        <div class="field"><label>Check every</label><select name="monitor_minutes">${[1, 5, 15, 30, 60].map((m) => `<option value="${m}" ${s.monitor_minutes === m ? "selected" : ""}>${m} minute${m > 1 ? "s" : ""}</option>`).join("")}</select></div>
+        <div class="field"><label>Keyword that must appear on the home page</label><input type="text" name="keyword" value="${esc(s.keyword || "")}" placeholder="e.g. your business name (detects defacement)"></div>
+        <div class="field"><label>Alert email</label><input type="text" name="alert_email" value="${esc(s.alert_email || "")}" placeholder="you@business.com (needs SMTP in .env)"></div>
+        <div class="field"><label>Slack / Discord / Google Chat webhook</label><input type="text" name="alert_webhook" value="${esc(s.alert_webhook || "")}" placeholder="https://hooks.slack.com/services/…"></div>
+        <label class="row small"><input type="checkbox" name="status_page" ${s.status_page ? "checked" : ""}> Public status page ${s.status_page ? `<a target="_blank" rel="noopener" href="/status/${s.id}">/status/${s.id} ↗</a>` : ""}</label>
+        <div style="text-align:right"><button class="btn primary">Save monitoring settings</button></div></form></div>`;
+    const expiry = `<div class="grid g3" style="margin-bottom:16px">
+      <div class="card stat"><div class="label">Uptime (30 days)</div><div class="big">${d.uptime ?? "–"}${d.uptime != null ? "%" : ""}</div><div class="small mut">${d.checks_passed} of ${d.checks_total} checks</div></div>
+      <div class="card stat"><div class="label">SSL certificate</div><div class="big">${tls.days_left ?? "–"}<small> days</small></div><div class="small mut">${tls.issuer ? esc(tls.issuer) : "expiry checked at each health check"}</div></div>
+      <div class="card stat"><div class="label">Domain registration</div><div class="big">${dom.days_left ?? "–"}<small> days</small></div><div class="small mut">${dom.expires ? "expires " + esc(dom.expires) : "via RDAP"}</div></div></div>`;
+    const rt = ms.length > 1 ? `<div class="card" style="margin-top:16px"><div class="row between"><h2>Response time, last 24 hours</h2><span class="mut small">max ${mx} ms</span></div>
+      <svg viewBox="0 0 100 42" preserveAspectRatio="none" style="width:100%;height:120px;margin-top:10px"><polyline points="${pts}" fill="none" stroke="var(--blue)" stroke-width="0.8" vector-effect="non-scaling-stroke"/></svg></div>` : "";
+    return expiry + monitorBody(d, cells) + rt + settings;
+  }
+
+  function bindMonitor(d) {
+    const f = $("#monf"); if (!f) return;
+    f.onsubmit = (e) => { e.preventDefault(); act(f.querySelector("button"), async () => {
+      await api(`/sites/${d.site.id}`, { method: "PATCH", body: { monitor_minutes: +f.monitor_minutes.value, keyword: f.keyword.value.trim(),
+        alert_email: f.alert_email.value.trim(), alert_webhook: f.alert_webhook.value.trim(), status_page: f.status_page.checked } });
+      toast("Monitoring settings saved"); viewSite(d.site.id, "monitor"); }); };
+  }
+
+  function monitorBody(d, cells) {
+    return `<div class="grid g-main"><div class="card"><div class="row between"><h2>Key-page monitor</h2><button class="btn sm" id="checknow">Check now</button></div>
+        <p class="mut small">Every ${d.site.monitor_minutes} minutes iSigma loads ${["/", ...(d.site.key_pages || [])].map(esc).join(", ")} and checks the status, PHP errors and that every CSS/JS file loads. Two failures in a row open an incident.</p>
+        <div class="cells" style="margin-top:12px">${cells.map((c) => `<div class="${c.ok ? "ok" : "bad"}" title="${esc(new Date(c.t * 1000).toLocaleString())} · ${c.ms} ms ${esc(c.detail || "")}"></div>`).join("")}</div>
+        <div class="legend"><span><i style="background:var(--green)"></i>OK</span><span><i style="background:var(--orange)"></i>Failed</span></div>
+        <p class="small mut">Uptime 30 days: <b>${d.uptime ?? "–"}%</b> (${d.checks_passed} of ${d.checks_total} checks).</p></div>
+      <div class="card"><h2>Incidents</h2><p class="mut small">When a page breaks after a plugin, theme or core change (by us, your host's auto-updates or a person), Autopilot restores the previous version and verifies the site.</p>
+        ${d.incidents.length ? `<table class="t"><tbody>${d.incidents.map((i) => `<tr><td>${date(i.opened)} ${time(i.opened)}</td><td>${esc(i.detail)}<div class="mut tiny">${esc(i.diagnosis || "")}</div></td><td>${i.status === "resolved" ? pill("green", "Resolved") : pill("red", "Open")}</td><td>${i.fix_id ? `<a href="#/fix/${i.fix_id}">Receipt</a>` : ""}</td></tr>`).join("")}</tbody></table>` : '<div class="empty">No incidents.</div>'}</div></div>`;
+  }
+
+  function connectTab(d) {
+    const s = d.site, c = s.connector;
+    return `<div class="grid g-main"><div class="card"><h2>Connect WordPress</h2><p class="mut">The free iSigma Connector plugin lets the agent see inactive plugins and internal settings, and apply fixes with restore points. Every request is signed with your site's key; nothing changes until you allow fixes.</p>
+        <div class="connect-steps" style="margin-top:18px">
+          <div><div><b>Download the plugin</b><p class="mut small" style="margin:4px 0 8px">A small zip file you upload to WordPress.</p><a class="btn sm primary" href="/api/download/connector.zip">Download isigma-connector.zip</a></div></div>
+          <div><div><b>Upload and activate it</b><p class="mut small" style="margin:4px 0 8px">WP Admin → Plugins → Add New → Upload Plugin → choose the zip → Install → Activate.</p><a class="btn sm" target="_blank" rel="noopener" href="${esc(s.url)}/wp-admin/plugin-install.php?tab=upload">Open your plugin upload page ↗</a></div></div>
+          <div><div><b>Copy the Site Key and allow fixes</b><p class="mut small" style="margin:4px 0 8px">WP Admin → Settings → iSigma Connector. Copy the key. Tick “Allow iSigma to apply fixes” if you want the agent to fix things (you can switch it off any time).</p><a class="btn sm" target="_blank" rel="noopener" href="${esc(s.url)}/wp-admin/options-general.php?page=isigma">Open iSigma settings ↗</a></div></div>
+          <div><form id="cnf" class="stack"><b>Paste the key here</b><input type="password" name="key" placeholder="64-character Site Key" autocomplete="off" required>
+            <details><summary class="small" style="cursor:pointer">Optional: staging copy (changes are tested there first)</summary><div class="stack" style="margin-top:10px">
+              <input type="text" name="staging_url" placeholder="https://staging.yoursite.com"><input type="password" name="staging_key" placeholder="Staging Site Key"></div></details>
+            <div><button class="btn primary">Connect</button></div></form></div>
+        </div></div>
+      <div class="card"><h2>Status</h2>${c.connected ? `<div class="stack" style="margin-top:12px">
+          <div class="row">${pill("green", "Connected")}${c.writes_allowed ? pill("green", "Fixes allowed") : pill("amber", "Read-only: fixes switched off in WordPress")}</div>
+          <div class="small">Plugin ${esc(c.plugin_version)} · WordPress ${esc(c.wp_version)} · last contact ${ago(c.last_seen)}</div>
+          ${d.site.staging?.connected ? `<div class="small">Staging: ${esc(d.site.staging.url)}</div>` : ""}
+          <div><button class="btn sm danger" id="disc">Disconnect</button></div></div>`
+        : `<p class="mut">Not connected yet.</p>`}
+        <hr class="sep"><h3>Security model</h3><ul class="small mut"><li>HMAC-SHA256 signed requests, 5-minute window, replay protection.</li><li>Only allowlisted playbooks: no arbitrary code, SQL or shell.</li><li>Restore point before every change, including your host's auto-updates; restore any of them from WordPress.</li><li>Inactive plugins only are removed; active ones are never deleted.</li><li>Switch fixes off in WordPress any time to make iSigma read-only.</li></ul></div></div>`;
+  }
+
+  function settingsTab(d) {
+    const s = d.site;
+    return `<form class="card stack" id="sf" style="max-width:820px"><h2>Settings</h2>
+      <div class="field"><label>Name</label><input type="text" name="name" value="${esc(s.name)}"></div>
+      <div class="field"><label>Client email for monthly reports</label><input type="text" name="contact_email" value="${esc(s.contact_email || "")}" placeholder="owner@business.com">
+        <span class="mut small">The monthly report PDF is emailed here on the 1st (needs SMTP settings in .env).</span></div>
+      <div class="field"><label>Autonomy</label>${autonomyPicker(s.autonomy)}</div>
+      <div class="field"><label>Key pages to verify after every change (one per line)</label><textarea name="key_pages" rows="4" placeholder="/contact&#10;/shop&#10;/checkout">${esc((s.key_pages || []).join("\n"))}</textarea>
+        <span class="mut small">The home page is always checked. Add the pages that earn money: contact or booking form, shop, cart, checkout.</span></div>
+      <div class="grid g2"><div class="field"><label>Monitor every (minutes)</label><input type="number" name="monitor_minutes" min="5" value="${s.monitor_minutes}"></div>
+        <div class="field"><label>Full health check every (hours)</label><input type="number" name="scan_hours" min="1" value="${s.scan_hours}"></div></div>
+      <div class="row between"><button class="btn primary">Save settings</button><button type="button" class="btn danger" id="del">Delete site</button></div></form>`;
+  }
+
+  function bindSiteTab(d, tab) {
+    const id = d.site.id;
+    $$("[data-approve]").forEach((b) => (b.onclick = () => {
+      const f = d.approvals.find((x) => x.id === b.dataset.approve) || {};
+      approveFlow(id, { title: "Approve this fix?", items: [{ change: f.change || f.title, note: f.tier === "L2" ? "(higher risk)" : "" }],
+        run: async () => [(await api(`/fixes/${b.dataset.approve}/approve`, { body: {} })).id] });
+    }));
+    $$("[data-reject]").forEach((b) => (b.onclick = async () => {
+      if (!(await confirmBox("Decline this fix?", "The agent will not apply it. The issue stays in the Fix center, so you can approve it again later.", "Decline"))) return;
+      act(b, async () => { await api(`/fixes/${b.dataset.reject}/reject`, { body: {} }); toast("Declined"); viewSite(id, tab); });
+    }));
+    if ($("#autopilot2")) $("#autopilot2").onclick = (e) => act(e.target, async () => { const r = await api(`/sites/${id}/autopilot`, { body: {} }); toast(r.count ? `${r.count} fixes started or sent for approval` : "Nothing to fix automatically right now"); viewSite(id, tab); });
+    if ($("#checknow")) $("#checknow").onclick = (e) => act(e.target, async () => { const c = await api(`/sites/${id}/check-now`, { body: {} }); toast(c.ok ? "All key pages OK" : "Problem: " + c.detail); viewSite(id, tab); });
+    if ($("#cnf")) $("#cnf").onsubmit = (e) => { e.preventDefault(); const f = e.target; act(f.querySelector("button"), async () => {
+      await api(`/sites/${id}/connect`, { body: { key: f.key.value.trim(), staging_url: f.staging_url.value.trim(), staging_key: f.staging_key.value.trim() } });
+      toast("Connected. Running a full health check with the inside view…"); location.hash = "#/site/" + id; }); };
+    if ($("#disc")) $("#disc").onclick = (e) => act(e.target, async () => { if (!(await confirmBox("Disconnect WordPress?", "The agent can no longer fix this site until you connect it again. The plugin stays installed on the site.", "Disconnect", true))) return; await api(`/sites/${id}/disconnect`, { body: {} }); viewSite(id, tab); });
+    if ($("#sf")) {
+      bindAutonomy();
+      $("#sf").onsubmit = (e) => { e.preventDefault(); const f = e.target; act(f.querySelector("button"), async () => {
+        await api(`/sites/${id}`, { method: "PATCH", body: { name: f.name.value, contact_email: f.contact_email.value.trim(), autonomy: f.autonomy.value, key_pages: f.key_pages.value.split("\n"),
+          monitor_minutes: +f.monitor_minutes.value, scan_hours: +f.scan_hours.value } }); toast("Saved"); route(); }); };
+      $("#del").onclick = (e) => act(e.target, async () => { if (!(await confirmBox("Delete this site?", "This removes the site and all its health checks, fixes, receipts and reports from iSigma. Nothing on the website itself changes. This cannot be undone.", "Delete the site", true))) return; await api(`/sites/${id}`, { method: "DELETE" }); location.hash = "#/"; });
+    }
+  }
+
+  // ---------------------------------------------------------------- reports
+  async function reportsTab(d) {
+    const s = d.site, el = $("#reps");
+    const r = await api(`/sites/${s.id}/reports`);
+    const sc = d.scan;
+    el.innerHTML = `<div class="grid g-main">
+      <div class="card"><h2>Latest health report</h2>
+        ${sc ? `<div class="row" style="margin:14px 0">${gbadge(sc.grades ? sc.grades.grade.letter : gradeOf(sc.score.overall), "lg")}<div><b style="font-size:20px">${sc.score.overall}/100</b>
+          <div class="mut small">${new Date((sc.started || sc.created) * 1000).toLocaleString()} · ${sc.findings.filter((f) => f.severity !== "info").length} issues in 7 areas</div></div></div>
+          <p class="mut small">A client-ready document with the iSigma logo: executive summary (issues by priority, who fixes what), grade per area, the issues to fix first,
+          Core Web Vitals, the parameter checklist, every issue by area, the plugin list and the agent's recent work with receipts.</p>
+          <div class="row"><a class="btn primary" href="${link(`/api/scans/${sc.id}/report.pdf?download=1`)}">⬇ Download PDF</a>
+            <a class="btn" target="_blank" rel="noopener" href="${link(`/api/scans/${sc.id}/report.html`)}">Open in browser</a>
+            <a class="btn" href="${link(`/api/scans/${sc.id}/report.html?download=1`)}">HTML file</a>
+            <a class="btn" href="${link(`/api/scans/${sc.id}/report.csv`)}">Issues as CSV (Excel)</a></div>` : '<div class="empty">Run a health check first.</div>'}</div>
+      <div class="card"><h2>Monthly care report</h2><p class="mut small">What changed this month: grade trend, every fix with proof, updates and removals, uptime, incidents,
+        speed trend and next steps. Created automatically on the 1st of each month${r.email_enabled ? " and emailed to the client" : ""}.</p>
+        <form class="row" id="mf" style="margin:14px 0"><input type="month" name="month" value="${esc(r.current_month)}" style="max-width:190px">
+          <button class="btn primary">Generate report</button></form>
+        ${r.monthly.length ? `<table class="t"><thead><tr><th>Month</th><th>Grade</th><th>Fixes</th><th></th></tr></thead><tbody>
+          ${r.monthly.map((m) => `<tr><td><b>${esc(m.month_label)}</b><div class="mut tiny">generated ${ago(m.generated)}${m.emailed_to ? " · emailed to " + esc(m.emailed_to) : ""}</div></td>
+            <td>${m.grade ? gbadge(m.grade.letter, "sm") + " " + m.score : "–"}</td><td>${m.fixes}</td>
+            <td style="text-align:right;white-space:nowrap"><a class="btn sm" href="${link(`/api/reports/${m.id}.pdf?download=1`)}">PDF</a>
+              <a class="btn sm" target="_blank" rel="noopener" href="${link(`/api/reports/${m.id}.html`)}">View</a>
+              ${r.email_enabled ? `<button class="btn sm" data-mail="${esc(m.id)}">Email</button>` : ""}</td></tr>`).join("")}</tbody></table>`
+          : '<div class="empty">No monthly reports yet. Generate one for this month to see it.</div>'}</div></div>
+      ${s.contact_email ? "" : `<p class="mut small" style="margin-top:14px">Add the client's email in <a href="#/site/${s.id}/settings">Settings</a> to email reports.</p>`}`;
+    $("#mf").onsubmit = (e) => { e.preventDefault(); act(e.target.querySelector("button"), async () => {
+      await api(`/sites/${s.id}/reports/monthly`, { body: { month: e.target.month.value } }); toast("Monthly report ready"); reportsTab(d); }); };
+    $$("[data-mail]").forEach((b) => (b.onclick = () => act(b, async () => { const x = await api(`/reports/${b.dataset.mail}/email`, { body: {} }); toast("Sent to " + x.to); reportsTab(d); })));
+  }
+
+  // ---------------------------------------------------------------- receipt
+  async function viewFix(id) {
+    const f = await api("/fixes/" + id);
+    const done = !["running", "queued"].includes(f.status);
+    const shot = (side) => f[side]?.browser?.screenshot_desktop;
+    const t0 = f.timeline[0]?.t || f.created;
+    const title = f.status === "verified" ? f.change + " — verified" : f.status === "rolled_back" ? f.change + " — blocked and rolled back" : f.status === "awaiting_approval" ? "Waiting for your approval: " + f.change : f.change;
+    view().innerHTML = `<div class="row between no-print" style="margin-bottom:16px"><a href="#/site/${f.site_id}">← Back to dashboard</a><div class="row"><button class="btn sm" onclick="window.print()">Download PDF</button></div></div>
+      <div class="card"><div class="row"><span class="mut">Fix receipt ${esc(f.receipt_no)} · ${esc(f.site?.name)}</span>${statusPill(f.status)}${!done ? '<span class="spin"></span>' : ""}</div>
+        <h1 style="margin-top:12px">${esc(title)}</h1>
+        <div class="facts"><div><div class="label">Problem</div><b>${esc(f.title)}</b></div><div><div class="label">Started</div><b>${f.started ? date(f.started) + ", " + time(f.started) : "–"}</b></div>
+          <div><div class="label">Took</div><b>${f.duration ? (f.duration < 90 ? f.duration + " s" : Math.round(f.duration / 60) + " min") : "–"}</b></div>
+          <div><div class="label">Action needed from you</div><b class="${f.status === "awaiting_approval" ? "c-mid" : f.status === "failed" ? "c-bad" : "c-good"}">${f.status === "awaiting_approval" ? "Approve or decline" : f.status === "failed" ? "Review" : "None"}</b></div></div>
+        <div class="card" style="margin-top:18px;background:var(--blue-ll);box-shadow:none">${fixProgress(f)}</div>
+        ${f.status === "awaiting_approval" ? `<div class="row" style="margin-top:18px"><button class="btn primary" data-approve="${f.id}">Approve and run</button><button class="btn" data-reject="${f.id}">Decline</button><span class="mut small">${esc(f.reason)}</span></div>` : ""}</div>
+      <div class="grid g-main" style="margin-top:16px">
+        <div class="card"><h2>What happened</h2><div class="timeline" style="margin-top:18px">${f.timeline.map((s) => `<div class="tl ${esc(s.kind)}"><div class="tm">${time(s.t)} <span class="tiny">+${Math.round(s.t - t0)}s</span></div><b>${esc(s.title)}</b><p>${esc(s.detail)}</p></div>`).join("") || '<p class="mut">Not started yet.</p>'}</div>
+          ${f.diagnosis ? `<div class="notice warn"><b>Diagnosis${f.diagnosis.source === "claude" ? " (Claude)" : ""}:</b> ${esc(f.diagnosis.text)}</div>` : ""}</div>
+        <div class="stack">
+          ${shot("before") || shot("after") ? `<div class="card"><h2>Before and after</h2><div class="grid g2" style="margin-top:14px">
+            ${shot("before") ? `<div class="shot"><img src="${esc(shot("before"))}" alt="Before"><div class="cap"><b>Before</b></div></div>` : "<div></div>"}
+            ${shot("after") ? `<div class="shot"><img src="${esc(shot("after"))}" alt="After"><div class="cap"><b>After</b></div></div>` : ""}</div></div>` : ""}
+          <div class="card"><h2>Checks before keeping the change</h2><div style="margin-top:8px">${(f.checks || []).map((c) => `<div class="checkrow"><span>${esc(c.name)}</span>${pill(c.ok ? "green" : "red", c.result)}</div>`).join("") || '<p class="mut">Checks appear once the change is applied.</p>'}</div></div>
+        </div></div>
+      <div class="card" style="margin-top:16px"><div class="grid g3"><div><div class="label">What changed</div><p>${esc(f.result?.message || f.change)}</p></div>
+        <div><div class="label">Undo point</div><p>${f.restore_point ? `Restore point <code>${esc(f.restore_point)}</code> is kept on the site. Restore it here or in WordPress → Settings → iSigma Connector.` : "No restore point (nothing was changed, or the change needs none)."}</p>
+          ${f.restore_point && f.status === "verified" ? `<button class="btn sm" id="undo">Undo this change</button>` : ""}</div>
+        <div><div class="label">Policy</div><p>Risk tier ${esc(f.tier)} · triggered by ${esc(f.trigger)}${f.approved_by ? " · approved by " + esc(f.approved_by) : ""}. ${esc(f.reason || "")}</p></div></div></div>
+      <div class="row between small mut" style="margin-top:14px"><span>Fixed by the iSigma agent</span><span>Every step is logged</span></div>`;
+    $$("[data-approve]").forEach((b) => (b.onclick = () => approveFlow(f.site_id, { title: "Approve this fix?", items: [{ change: f.change }],
+      run: async () => [(await api(`/fixes/${b.dataset.approve}/approve`, { body: {} })).id], after: () => viewFix(id) })));
+    $$("[data-reject]").forEach((b) => (b.onclick = () => act(b, async () => { await api(`/fixes/${b.dataset.reject}/reject`, { body: {} }); viewFix(id); })));
+    if ($("#undo")) $("#undo").onclick = (e) => act(e.target, async () => { if (!(await confirmBox("Undo this change?", "The site goes back to the restore point taken just before this fix. Your key pages are checked again afterwards.", "Undo the change", true))) return; await api(`/fixes/${id}/undo`, { body: {} }); toast("Restored"); viewFix(id); });
+    if (!done) POLL = setTimeout(() => { if (location.hash === "#/fix/" + id) viewFix(id); }, 1200);
+  }
+
+  // ---------------------------------------------------------------- chat
+  function renderChatFab(siteId) {
+    const root = $("#chat-root");
+    if (!siteId) { root.innerHTML = ""; return; }
+    if (CHAT.siteId !== siteId) { CHAT = { open: CHAT.open, msgs: [], siteId, busy: false }; }
+    if (!CHAT.open) { root.innerHTML = `<button class="btn primary chat-fab">✦ Ask the agent</button>`; $(".chat-fab").onclick = () => { CHAT.open = true; renderChatFab(siteId); }; return; }
+    const sugg = ["What's wrong with my site?", "Why is it slow on phones?", "Is anything broken in the design?", "Fix all safe issues"];
+    root.innerHTML = `<div class="chat" role="dialog" aria-label="Agent chat"><header><div><b>iSigma agent</b><div class="tiny mut">${H.ai?.enabled ? "Claude · tools and policy-checked fixes" : "Built-in engine · add ANTHROPIC_API_KEY for Claude"}</div></div><button class="btn sm" id="cx" aria-label="Close">✕</button></header>
+      <div class="msgs" id="msgs">${CHAT.msgs.length ? "" : `<div class="msg a">Hi! I watch this site and fix what your policy allows. Ask me anything about its health, or tell me what to fix.</div>`}
+        ${CHAT.msgs.map((m) => `<div class="msg ${m.role === "user" ? "u" : "a"}">${esc(m.content)}${m.actions?.length ? `<span class="act">${m.actions.map((a) => "⚙ " + esc(a.tool)).join(" · ")}</span>` : ""}</div>`).join("")}
+        ${CHAT.busy ? '<div class="msg a"><span class="spin"></span></div>' : ""}</div>
+      ${CHAT.msgs.length ? "" : `<div class="sugg">${sugg.map((s) => `<button>${esc(s)}</button>`).join("")}</div>`}
+      <form id="chf"><input type="text" name="q" placeholder="Ask or give an instruction…" autocomplete="off" ${CHAT.busy ? "disabled" : ""}><button class="btn primary" ${CHAT.busy ? "disabled" : ""}>Send</button></form></div>`;
+    $("#msgs").scrollTop = 1e6;
+    $("#cx").onclick = () => { CHAT.open = false; renderChatFab(siteId); };
+    $$(".sugg button").forEach((b) => (b.onclick = () => send(b.textContent)));
+    $("#chf").onsubmit = (e) => { e.preventDefault(); const q = e.target.q.value.trim(); if (q) send(q); };
+    if (!CHAT.busy) $("#chf input").focus();
+    async function send(q) {
+      CHAT.msgs.push({ role: "user", content: q }); CHAT.busy = true; renderChatFab(siteId);
+      try {
+        const r = await api(`/sites/${siteId}/chat`, { body: { question: q, history: CHAT.msgs.slice(0, -1).map(({ role, content }) => ({ role, content })) } });
+        CHAT.msgs.push({ role: "assistant", content: r.answer, actions: r.actions });
+        if (r.actions?.some((a) => ["request_fix", "fix_all_safe", "start_scan"].includes(a.tool))) setTimeout(route, 800);
+      } catch (e) { CHAT.msgs.push({ role: "assistant", content: "Sorry: " + e.message }); }
+      CHAT.busy = false; renderChatFab(siteId);
+    }
+  }
+
+  route();
+})();

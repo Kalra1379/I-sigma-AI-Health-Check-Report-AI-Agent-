@@ -1,0 +1,11 @@
+# DOMAIN comes from .env (for example isigma.yourdomain.com). Caddy gets and renews the HTTPS certificate.
+{$DOMAIN} {
+	encode gzip
+	reverse_proxy isigma:8000
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+}

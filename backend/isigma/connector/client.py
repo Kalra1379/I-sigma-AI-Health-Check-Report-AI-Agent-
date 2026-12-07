@@ -1,0 +1,120 @@
+"""Signed client for the iSigma Connector WordPress plugin.
+
+Every request is signed with HMAC-SHA256 over (timestamp, nonce, route, body hash)
+using the per-site key shown in WP Admin → Settings → iSigma Connector. The plugin
+rejects unsigned, expired (>5 min) or replayed requests, and refuses to make any
+change unless the site owner ticked "Allow iSigma to apply fixes".
+"""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import secrets
+import time
+
+import httpx
+
+from ..config import settings
+
+
+class ConnectorError(Exception):
+    pass
+
+
+LATEST_PLUGIN = "1.4.0"  # keep in sync with wordpress-plugin/isigma-connector/isigma-connector.php
+
+
+def sign(key: str, ts: str, nonce: str, route: str, body: bytes) -> str:
+    msg = f"{ts}\n{nonce}\n{route}\n{hashlib.sha256(body).hexdigest()}".encode()
+    return hmac.new(key.encode(), msg, hashlib.sha256).hexdigest()
+
+
+class Connector:
+    def __init__(self, site_url: str, key: str, timeout: float = 120):
+        self.base = site_url.rstrip("/")
+        self.key = key
+        self.timeout = timeout
+        self._mode = None  # "pretty" (/wp-json/...) or "plain" (?rest_route=...)
+
+    def _urls(self, route: str) -> list[str]:
+        pretty = f"{self.base}/wp-json/isigma/v1/{route}"
+        plain = f"{self.base}/?rest_route=/isigma/v1/{route}"
+        if self._mode == "plain":
+            return [plain]
+        if self._mode == "pretty":
+            return [pretty]
+        return [pretty, plain]
+
+    async def call(self, route: str, payload: dict | None = None) -> dict:
+        body = json.dumps(payload or {}, separators=(",", ":")).encode()
+        last = None
+        for url in self._urls(route):
+            ts, nonce = str(int(time.time())), secrets.token_hex(12)
+            headers = {"Content-Type": "application/json", "User-Agent": settings.user_agent,
+                       "X-iSigma-Timestamp": ts, "X-iSigma-Nonce": nonce,
+                       "X-iSigma-Signature": sign(self.key, ts, nonce, route, body)}
+            try:
+                async with httpx.AsyncClient(timeout=self.timeout, follow_redirects=False) as c:
+                    r = await c.post(url, content=body, headers=headers)
+            except httpx.HTTPError as e:
+                last = ConnectorError(f"Cannot reach the site: {type(e).__name__}")
+                continue
+            if r.status_code == 404 and "rest_no_route" in r.text:
+                if route == "status" or self._mode is None and route in ("inventory",):
+                    last = ConnectorError("The iSigma Connector plugin is not active on this site.")
+                    continue
+                raise ConnectorError(f"The iSigma Connector on this site is older than this feature ({route}). "
+                                     f"Update it: Connect WordPress → download the new zip → upload it in WordPress "
+                                     f"and choose “Replace current with uploaded”.")
+            if r.status_code in (301, 302, 307, 308):
+                last = ConnectorError(f"The REST API redirects to {r.headers.get('location')}; use that address as the site URL.")
+                continue
+            try:
+                data = r.json()
+            except ValueError:
+                last = ConnectorError(f"Unexpected response ({r.status_code}). A security plugin or firewall may block /wp-json.")
+                continue
+            if r.status_code >= 400:
+                raise ConnectorError(data.get("message") or f"Connector error {r.status_code}")
+            self._mode = "plain" if "rest_route" in url else "pretty"
+            return data
+        raise last or ConnectorError("Connector unreachable")
+
+    # --- read
+    async def status(self) -> dict:
+        return await self.call("status")
+
+    async def inventory(self, refresh: bool = False) -> dict:
+        return await self.call("inventory", {"refresh": refresh})
+
+    async def changes(self, since: float = 0) -> list[dict]:
+        return (await self.call("changes", {"since": int(since)})).get("changes", [])
+
+    async def restore_points(self) -> list[dict]:
+        return (await self.call("restore-points")).get("restore_points", [])
+
+    # --- write (each returns {"ok", "message", "restore_point", ...})
+    async def execute(self, playbook: str, params: dict) -> dict:
+        return await self.call("execute", {"playbook": playbook, "params": params})
+
+    async def push_report(self, summary: dict) -> dict:
+        """Store the latest grade and top issues for the wp-admin dashboard widget (read-only data)."""
+        return await self.call("report", summary)
+
+    async def rollback(self, restore_point: str) -> dict:
+        return await self.call("rollback", {"restore_point": restore_point})
+
+
+def for_site(site: dict) -> Connector | None:
+    c = site.get("connector") or {}
+    if c.get("key"):
+        return Connector(site["url"], c["key"])
+    return None
+
+
+def for_staging(site: dict) -> Connector | None:
+    s = site.get("staging") or {}
+    if s.get("url") and s.get("key"):
+        return Connector(s["url"], s["key"])
+    return None

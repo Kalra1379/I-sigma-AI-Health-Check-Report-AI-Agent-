@@ -1,0 +1,30 @@
+# Hostinger VPS (or any VPS) with HTTPS for your domain.
+# From the project root:   docker compose -f deploy/docker-compose.hostinger.yml up -d --build
+# Needs in .env: DOMAIN, ISIGMA_ADMIN_TOKEN (24+ random characters), ISIGMA_PUBLIC_URL=https://<DOMAIN>
+services:
+  isigma:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    env_file: ../.env
+    environment:
+      ISIGMA_REQUIRE_TOKEN: "true"     # refuse to start without a strong admin token
+    expose: ["8000"]                   # only reachable through Caddy (HTTPS), not directly
+    volumes: ["../data:/app/data"]     # sites, history, screenshots: kept across updates
+    restart: unless-stopped
+    shm_size: "1gb"                    # Chromium needs shared memory for screenshots and PDFs
+
+  caddy:                               # HTTPS with an automatic Let's Encrypt certificate
+    image: caddy:2
+    env_file: ../.env
+    ports: ["80:80", "443:443"]
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on: [isigma]
+    restart: unless-stopped
+
+volumes:
+  caddy_data: {}
+  caddy_config: {}
