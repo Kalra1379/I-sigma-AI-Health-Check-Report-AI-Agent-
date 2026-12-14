@@ -30,15 +30,17 @@ def public_site(site: dict) -> dict:
     return s
 
 
-def create_site(url: str, name: str | None = None, autonomy: str = "approve") -> dict:
+def create_site(url: str, name: str | None = None, autonomy: str = "approve", platform: str | None = None,
+                check_mode: str = "link", company_id: str | None = None) -> dict:
     url = origin(normalize_url(url))
-    for s in db.find("sites", limit=1000):
-        if s["url"] == url:
+    for s in db.find("sites", limit=5000):
+        if s["url"] == url and s.get("company_id") == company_id:  # each company has its own copy of a site
             return s
     host = url.split("//", 1)[1]
-    return db.put("sites", {"id": db.new_id("site_"), "url": url, "name": name or host, "autonomy": autonomy,
+    return db.put("sites", {"id": db.new_id("site_"), "url": url, "name": name or host, "autonomy": autonomy, "company_id": company_id,
                             "key_pages": [], "monitor_minutes": 15, "scan_hours": 24, "connector": {},
-                            "staging": {}, "site_id": None})
+                            "staging": {}, "site_id": None, "platform": platform or "auto",
+                            "check_mode": check_mode if platform == "wordpress" else "link"})
 
 
 def enrich(scan: dict, site: dict | None) -> dict:
@@ -67,6 +69,14 @@ def enrich(scan: dict, site: dict | None) -> dict:
             raw = scan.setdefault("score_raw", scan["score"])
             scan["score"] = score([f for f in scan["findings"] if not f.get("resolution")]) if resolved else raw
         scan["grades"] = grading.summary(scan)
+        if scan.get("url") and (scan.get("narrative") or {}).get("source", "rules") == "rules" and scan.get("reachable", True):
+            from .agent import brain as _brain
+            scan["narrative"] = _brain._rule_headline({**scan, "findings": [f for f in scan["findings"] if not f.get("resolution")]})
+        from .scanner import database as _db
+        dbi = scan.get("database") or {}
+        is_wp = bool((scan.get("wp") or {}).get("is_wp"))
+        scan["db_report"] = {"bloat": _db.bloat(dbi.get("inside") or {}),
+                             "common": _db.common_issues(dbi.get("inside") or {}, dbi.get("outside"), is_wp)}
         if site:
             prev = previous_scan(scan)
             scan["compare"] = grading.compare(scan, prev) if prev else None
@@ -92,10 +102,13 @@ def widget_summary(scan: dict, site: dict) -> dict:
                     if f["severity"] != "info"][:5],
             "counts": g["counts"], "cwv_passed": g["cwv"]["passed"],
             "report_url": f"{settings.public_url}/api/scans/{scan['id']}/report.html" if settings.public_url else "",
-            "dashboard_url": f"{settings.public_url}/#/site/{site['id']}" if settings.public_url else ""}
+            "dashboard_url": f"{settings.public_url}/app#/site/{site['id']}" if settings.public_url else ""}
 
 
-async def start_scan(site: dict | None, url: str, deep: bool = True, autopilot: bool = False) -> dict:
+_SLOTS = asyncio.Semaphore(3)  # health checks running at the same time (each one starts a real browser)
+
+
+async def start_scan(site: dict | None, url: str, deep: bool = True, autopilot: bool = False, platform: str | None = None) -> dict:
     sid = site["id"] if site else None
     scan = db.put("scans", {"id": db.new_id("scan_"), "site_id": sid, "url": url, "status": "running",
                             "progress": 0, "step": "Starting", "started": time.time()})
@@ -107,8 +120,11 @@ async def start_scan(site: dict | None, url: str, deep: bool = True, autopilot: 
     async def job():
         try:
             conn = for_site(site) if site else None
-            res = await run_scan(url, connector=conn, deep=deep, progress=progress, tag=scan["id"],
-                                 db_conn=(site or {}).get("db_conn"))
+            if _SLOTS.locked():  # many sites added at once: wait for a free slot instead of starting 50 browsers
+                await progress("Queued: waiting for a free slot (3 health checks run at a time)", 1)
+            async with _SLOTS:
+                res = await run_scan(url, connector=conn, deep=deep, progress=progress, tag=scan["id"],
+                                     db_conn=(site or {}).get("db_conn"), platform=(site or {}).get("platform") or platform)
             res.update(id=scan["id"], site_id=sid, started=scan["started"], progress=100, step="Done")
             res["narrative"] = await brain.headline(res)
             enrich(res, site)
@@ -116,8 +132,11 @@ async def start_scan(site: dict | None, url: str, deep: bool = True, autopilot: 
             last = (db.get("scans", cur["last_scan_id"]) if cur and cur.get("last_scan_id") else None) or {}
             newer = last.get("id") != scan["id"] and last.get("started", 0) > scan["started"]
             if site and res.get("score") and not newer:  # a slower, older check never replaces a newer result
-                db.update("sites", sid, last_score=res["score"]["overall"], last_scan=time.time(),
-                          last_scan_id=scan["id"], first_score=site.get("first_score") or res["score"]["overall"])
+                if res.get("reachable", True):
+                    db.update("sites", sid, last_score=res["score"]["overall"], last_scan=time.time(),
+                              last_scan_id=scan["id"], first_score=site.get("first_score") or res["score"]["overall"])
+                else:  # the site could not be checked: keep the last real score, show this check's reason
+                    db.update("sites", sid, last_scan=time.time(), last_scan_id=scan["id"])
             db.put("scans", res)
             if site and res.get("reachable"):
                 closed = memory.supersede_stale(db.get("sites", sid), res)

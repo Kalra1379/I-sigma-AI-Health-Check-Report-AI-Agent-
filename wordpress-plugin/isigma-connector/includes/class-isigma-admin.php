@@ -97,7 +97,28 @@ class ISigma_Admin {
 			ISigma_Auth::regenerate();
 		}
 		update_option( 'isigma_writes_allowed', empty( $_POST['writes_allowed'] ) ? '0' : '1' );
-		wp_safe_redirect( admin_url( 'options-general.php?page=isigma&saved=1' ) );
+		if ( isset( $_POST['trusted_proxy'] ) ) {
+			$m = sanitize_key( wp_unslash( $_POST['trusted_proxy'] ) );
+			update_option( 'isigma_trusted_proxy', in_array( $m, ISigma_Firewall::PROXIES, true ) ? $m : 'none', false );
+		}
+		$bad = array();
+		if ( isset( $_POST['ip_allowlist'] ) ) {
+			$keep = array();
+			foreach ( preg_split( '/[\s,]+/', sanitize_textarea_field( wp_unslash( $_POST['ip_allowlist'] ) ) ) as $e ) {
+				$e = trim( $e );
+				if ( '' === $e ) {
+					continue;
+				}
+				if ( ISigma_Auth::valid_range( $e ) ) {
+					$keep[] = $e;
+				} else {
+					$bad[] = $e;
+				}
+			}
+			update_option( 'isigma_ip_allowlist', implode( "
+", array_unique( $keep ) ), false );
+		}
+		wp_safe_redirect( admin_url( 'options-general.php?page=isigma&saved=1' . ( $bad ? '&bad_ip=' . rawurlencode( implode( ', ', $bad ) ) : '' ) ) );
 		exit;
 	}
 
@@ -130,6 +151,7 @@ class ISigma_Admin {
 		<div class="wrap">
 			<h1>iSigma Connector</h1>
 			<?php if ( isset( $_GET['saved'] ) ) : ?><div class="notice notice-success"><p>Saved.</p></div><?php endif; ?>
+			<?php if ( ! empty( $_GET['bad_ip'] ) ) : ?><div class="notice notice-warning"><p>Ignored (not an IP address or range): <?php echo esc_html( wp_unslash( $_GET['bad_ip'] ) ); ?></p></div><?php endif; ?>
 			<?php if ( isset( $_GET['restored'] ) ) : ?>
 				<div class="notice notice-<?php echo '1' === $_GET['restored'] ? 'success' : 'error'; ?>"><p><?php echo esc_html( wp_unslash( $_GET['msg'] ?? '' ) ); ?></p></div>
 			<?php endif; ?>
@@ -154,6 +176,34 @@ class ISigma_Admin {
 					<strong>Allow iSigma to apply fixes</strong> (updates, removing unused plugins and themes, security settings, cache and database cleanup).</label>
 				<p class="description">Off = read-only: iSigma reports and recommends but cannot change anything. Every change creates a restore point listed below.</p>
 				<p><label><input type="checkbox" name="regenerate" value="1" /> Generate a new Site Key (disconnects iSigma until you paste the new key)</label></p>
+
+				<h2>3. Security settings</h2>
+				<?php
+				$proxy   = ISigma_Firewall::proxy_mode();
+				$hint    = ISigma_Firewall::proxy_hint();
+				$last_ip = (string) get_option( 'isigma_last_ip', '' );
+				$allow   = (string) get_option( 'isigma_ip_allowlist', '' );
+				?>
+				<table class="form-table" role="presentation">
+					<tr><th><label for="isigma-proxy">Visitor IP comes from</label></th><td>
+						<select name="trusted_proxy" id="isigma-proxy">
+							<option value="none" <?php selected( $proxy, 'none' ); ?>>Direct connection (REMOTE_ADDR) — safest default</option>
+							<option value="cloudflare" <?php selected( $proxy, 'cloudflare' ); ?>>Cloudflare (CF-Connecting-IP)</option>
+							<option value="x_real_ip" <?php selected( $proxy, 'x_real_ip' ); ?>>Reverse proxy / load balancer (X-Real-IP)</option>
+							<option value="x_forwarded_for" <?php selected( $proxy, 'x_forwarded_for' ); ?>>Reverse proxy / load balancer (X-Forwarded-For)</option>
+						</select>
+						<p class="description">Used by login protection and the firewall log. Only choose a proxy when the site really sits behind it: otherwise attackers can fake their IP to dodge lockouts.
+						<?php if ( 'none' === $proxy && $hint ) : ?><br><strong>This request carries a <?php echo esc_html( str_replace( '_', '-', $hint ) ); ?> header.</strong> If the site is behind that proxy, choose it here; otherwise every visitor looks like the proxy's IP.<?php endif; ?></p>
+					</td></tr>
+					<tr><th><label for="isigma-allow">Only accept iSigma from these IPs</label></th><td>
+						<textarea name="ip_allowlist" id="isigma-allow" rows="3" class="large-text code" placeholder="203.0.113.7&#10;198.51.100.0/24"><?php echo esc_textarea( $allow ); ?></textarea>
+						<p class="description">Optional. One IP or range (CIDR) per line. Empty = any IP with a valid signature.
+						<?php if ( $last_ip ) : ?>The last iSigma request came from <code><?php echo esc_html( $last_ip ); ?></code>
+							<button type="button" class="button button-small" onclick="var t=document.getElementById('isigma-allow');if(t.value.indexOf('<?php echo esc_js( $last_ip ); ?>')<0){t.value=(t.value?t.value+'
+':'')+'<?php echo esc_js( $last_ip ); ?>';}">Add it</button><?php endif; ?>
+						Add the iSigma server's IP before saving, or iSigma is locked out.</p>
+					</td></tr>
+				</table>
 				<?php submit_button( 'Save' ); ?>
 			</form>
 

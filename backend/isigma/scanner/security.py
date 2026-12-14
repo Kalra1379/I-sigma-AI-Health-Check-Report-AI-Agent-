@@ -40,11 +40,26 @@ EXPOSED = [
 
 
 def _cert_info(host: str, port: int = 443) -> dict:
-    ctx = ssl.create_default_context()
-    with socket.create_connection((host, port), timeout=8) as sock:
-        with ctx.wrap_socket(sock, server_hostname=host) as s:
-            cert = s.getpeercert()
-            proto = s.version()
+    # Verify against the Mozilla CA bundle (certifi, the same one browsers trust) and the system store:
+    # Windows' Python store often lacks roots, which made valid certificates look broken.
+    try:
+        import certifi
+        cafiles = [certifi.where(), None]
+    except ImportError:
+        cafiles = [None]
+    last = None
+    for cafile in cafiles:
+        ctx = ssl.create_default_context(cafile=cafile) if cafile else ssl.create_default_context()
+        try:
+            with socket.create_connection((host, port), timeout=8) as sock:
+                with ctx.wrap_socket(sock, server_hostname=host) as s:
+                    cert = s.getpeercert()
+                    proto = s.version()
+            break
+        except ssl.SSLCertVerificationError as e:
+            last = e
+    else:
+        raise last
     exp = datetime.strptime(cert["notAfter"], "%b %d %H:%M:%S %Y %Z").replace(tzinfo=timezone.utc)
     issuer = dict(x[0] for x in cert.get("issuer", ()))
     return {"expires": exp.isoformat(), "days_left": (exp - datetime.now(timezone.utc)).days,
@@ -121,13 +136,20 @@ async def check(c: httpx.AsyncClient, page: Page, base: str, is_wp: bool) -> tup
                            playbook="toggle" if is_wp else None, params={"setting": "hide_versions", "value": True},
                            effort="2 minutes"))
 
-    # Cookies
-    for ck in page.headers.get("set-cookie", "").split(","):
-        if "=" in ck and "secure" not in ck.lower() and page.final_url.startswith("https"):
-            out.append(finding("sec.cookie", "security", "A cookie is sent without the Secure flag", "low",
+    # Cookies: every Set-Cookie header separately (dates like "expires=Thu, 10 Dec" contain commas),
+    # judged by its attributes only; the report shows cookie names, never their values
+    if page.final_url.startswith("https"):
+        insecure = []
+        for ck in page.cookies or ([page.headers["set-cookie"]] if page.headers.get("set-cookie") else []):
+            parts = [p.strip() for p in ck.split(";")]
+            name = parts[0].split("=", 1)[0].strip()
+            attrs = {p.split("=", 1)[0].strip().lower() for p in parts[1:]}
+            if name and "secure" not in attrs:
+                insecure.append(name)
+        if insecure:
+            out.append(finding("sec.cookie", "security", f"{len(insecure)} cookie{'s are' if len(insecure) > 1 else ' is'} sent without the Secure flag", "low",
                                "Cookies without Secure can leak over unencrypted connections.",
-                               "Mark cookies Secure and HttpOnly.", detail=ck.strip()[:80], owner="expert"))
-            break
+                               "Mark cookies Secure (and HttpOnly where scripts do not need them).", detail="Cookies: " + ", ".join(insecure[:8]), owner="expert"))
 
     # Exposed files
     async def exposed(path, label, sev, pat):

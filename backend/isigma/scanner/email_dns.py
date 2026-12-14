@@ -17,12 +17,15 @@ DKIM_SELECTORS = ["default", "google", "selector1", "selector2", "k1", "s1", "ma
                   "hostingermail2", "zoho", "mxvault"]
 
 
-def _txt(name: str) -> list[str]:
+def _txt(name: str) -> list[str] | None:
+    """TXT records; [] when the name has none, None when DNS could not be asked (timeout, no resolver)."""
     try:
         ans = dns.resolver.resolve(name, "TXT", lifetime=5)
         return [b"".join(r.strings).decode(errors="replace") for r in ans]
-    except Exception:
+    except (dns.resolver.NXDOMAIN, dns.resolver.NoAnswer):
         return []
+    except Exception:
+        return None
 
 
 def _mx(name: str) -> list[str]:
@@ -59,16 +62,28 @@ async def check(host: str) -> tuple[list[dict], dict]:
     domain = registrable(host)
     info: dict = {"domain": domain}
     if dns is None:
+        info["error"] = "DNS checks unavailable (dnspython not installed)"
         return out, info
+    import ipaddress
+    try:
+        ipaddress.ip_address(host)
+        info["error"] = "The address is an IP, not a domain: email checks do not apply"
+        return out, info
+    except ValueError:
+        pass
     spf, dmarc, mx = await asyncio.gather(asyncio.to_thread(_txt, domain), asyncio.to_thread(_txt, f"_dmarc.{domain}"),
                                           asyncio.to_thread(_mx, domain))
+    if spf is None or dmarc is None:
+        info["error"] = "DNS did not answer in time: SPF / DMARC / DKIM could not be checked"
+        info["domain_expiry"] = await _rdap(domain)
+        return out, info
     spf = [t for t in spf if t.lower().startswith("v=spf1")]
     dmarc = [t for t in dmarc if t.lower().startswith("v=dmarc1")]
     info.update(mx=mx, spf=spf[0] if spf else None, dmarc=dmarc[0] if dmarc else None)
     dkim = []
     if mx:
         res = await asyncio.gather(*(asyncio.to_thread(_txt, f"{s}._domainkey.{domain}") for s in DKIM_SELECTORS))
-        dkim = [s for s, r in zip(DKIM_SELECTORS, res) if any("p=" in t for t in r)]
+        dkim = [s for s, r in zip(DKIM_SELECTORS, res) if any("p=" in t for t in (r or []))]
     info["dkim_selectors"] = dkim
     if not spf:
         out.append(finding("mail.spf", "email", "No SPF record for your domain", "high" if mx else "medium",

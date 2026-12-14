@@ -19,9 +19,9 @@ restore point, live verification and automatic rollback, and ends with a fix rec
 
 **Reports:** downloadable PDF / HTML / CSV health reports with an **A–F grade** overall and per area,
 a parameter checklist ("SEO-friendly 7/11"), Core Web Vitals pass/fail, quick wins and every issue
-grouped by area; an automatic **monthly care report** (emailed on the 1st if SMTP is set);
-white-label branding; and a **"Website health" widget inside wp-admin**.
-See [docs/REPORTS_AND_GRADES.md](docs/REPORTS_AND_GRADES.md).
+grouped by area; an executive summary and the agent's recent work; an automatic **monthly care report**
+(emailed on the 1st if SMTP is set); and a **"Website health" widget inside wp-admin**.
+See [docs/REPORTS_AND_GRADES.md](docs/REPORTS_AND_GRADES.md) and how accuracy is guaranteed: [docs/REPORT_ACCURACY.md](docs/REPORT_ACCURACY.md).
 
 **Security and malware (one place for what UptimeRobot, Wordfence, MalCare and Sucuri SiteCheck do):**
 outside malware and blacklist check; inside scan of core and plugin files against official checksums,
@@ -56,6 +56,9 @@ diagnoses failures and answers chat. With a key, Claude (`claude-opus-5-5`) writ
 diagnoses rollbacks, and runs the chat agent with tools. **Every fix still goes through the
 deterministic policy engine, so the AI can never bypass approvals.**
 
+**Version 2.2.0** (Connector 1.5.0): landing page, super admin and company accounts with payments. **2.1.0**: Admin / Developer mode, scheduled email reports, a GTmetrix-style speed grade. **2.0.0**: new sidebar navigation, live-checked approvals, native WordPress fixes,
+Connector security hardening. See [CHANGELOG.md](CHANGELOG.md).
+
 ## Quick start
 
 Use the command that matches your terminal:
@@ -65,7 +68,9 @@ Use the command that matches your terminal:
 | **Git Bash** (prompt shows `MINGW64`), macOS, Linux | `./start.sh` |
 | **PowerShell** (prompt starts with `PS`) | `.\start.ps1` |
 
-The first run installs everything (2–3 minutes). Stop the server with **Ctrl+C**.
+The first run installs everything (2–3 minutes). Stop the server with **Ctrl+C** (or `.\stop.ps1` from any
+PowerShell window). If an older iSigma is still running somewhere (for example in a terminal left open), the start
+script stops it first, so you always get the version you just started.
 
 Open **http://localhost:8000** → paste a URL for a free health check, or **+ Add a site**.
 

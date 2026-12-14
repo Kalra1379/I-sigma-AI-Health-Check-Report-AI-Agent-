@@ -1,6 +1,6 @@
 """Signed client for the iSigma Connector WordPress plugin.
 
-Every request is signed with HMAC-SHA256 over (timestamp, nonce, route, body hash)
+Every request is signed with HMAC-SHA256 over (method, route, query, timestamp, nonce, body hash)
 using the per-site key shown in WP Admin → Settings → iSigma Connector. The plugin
 rejects unsigned, expired (>5 min) or replayed requests, and refuses to make any
 change unless the site owner ticked "Allow iSigma to apply fixes".
@@ -12,6 +12,7 @@ import hmac
 import json
 import secrets
 import time
+from urllib.parse import quote
 
 import httpx
 
@@ -22,7 +23,32 @@ class ConnectorError(Exception):
     pass
 
 
-LATEST_PLUGIN = "1.4.0"  # keep in sync with wordpress-plugin/isigma-connector/isigma-connector.php
+LATEST_PLUGIN = "1.5.0"  # keep in sync with wordpress-plugin/isigma-connector/isigma-connector.php
+
+
+def sign(key: str, ts: str, nonce: str, route: str, body: bytes) -> str:
+    """v1 signature, still sent so Connectors older than 1.5 keep working."""
+    msg = f"{ts}\n{nonce}\n{route}\n{hashlib.sha256(body).hexdigest()}".encode()
+    return hmac.new(key.encode(), msg, hashlib.sha256).hexdigest()
+
+
+def canonical_query(params: dict | None) -> str:
+    """Query parameters except rest_route, sorted, encoded like PHP's rawurlencode, joined with &."""
+    items = sorted((str(k), str(v)) for k, v in (params or {}).items() if k != "rest_route")
+    return "&".join(f"{quote(k, safe='')}={quote(v, safe='')}" for k, v in items)
+
+
+def sign_v2(key: str, method: str, route: str, query: dict | None, ts: str, nonce: str, body: bytes) -> str:
+    """v2 (Connector 1.5+): also covers the HTTP method and the query string."""
+    msg = "\n".join(["v2", method.upper(), route, canonical_query(query), ts, nonce, hashlib.sha256(body).hexdigest()])
+    return hmac.new(key.encode(), msg.encode(), hashlib.sha256).hexdigest()
+
+
+class ConnectorError(Exception):
+    pass
+
+
+LATEST_PLUGIN = "1.5.0"  # keep in sync with wordpress-plugin/isigma-connector/isigma-connector.php
 
 
 def sign(key: str, ts: str, nonce: str, route: str, body: bytes) -> str:
@@ -53,7 +79,8 @@ class Connector:
             ts, nonce = str(int(time.time())), secrets.token_hex(12)
             headers = {"Content-Type": "application/json", "User-Agent": settings.user_agent,
                        "X-iSigma-Timestamp": ts, "X-iSigma-Nonce": nonce,
-                       "X-iSigma-Signature": sign(self.key, ts, nonce, route, body)}
+                       "X-iSigma-Signature": sign(self.key, ts, nonce, route, body),
+                       "X-iSigma-Signature-V2": sign_v2(self.key, "POST", route, {}, ts, nonce, body)}
             try:
                 async with httpx.AsyncClient(timeout=self.timeout, follow_redirects=False) as c:
                     r = await c.post(url, content=body, headers=headers)

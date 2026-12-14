@@ -1,6 +1,6 @@
 """Tiny document store on SQLite. Each collection is a table of JSON documents.
 
-Collections: sites, scans, fixes, events, checks, incidents.
+Collections: sites, scans, fixes, events, checks, incidents, reports, settings, deliveries.
 No server to install; the file lives in data/isigma.db.
 """
 from __future__ import annotations
@@ -18,7 +18,8 @@ _DB = settings.data_dir / "isigma.db"
 _lock = threading.RLock()
 _conn = sqlite3.connect(_DB, check_same_thread=False)
 _conn.execute("PRAGMA journal_mode=WAL")
-COLLECTIONS = ("sites", "scans", "fixes", "events", "checks", "incidents", "reports", "settings")
+COLLECTIONS = ("sites", "scans", "fixes", "events", "checks", "incidents", "reports", "settings", "deliveries",
+               "users", "sessions", "companies", "payments")
 for c in COLLECTIONS:
     _conn.execute(
         f"CREATE TABLE IF NOT EXISTS {c} (id TEXT PRIMARY KEY, site_id TEXT, created REAL, data TEXT)"

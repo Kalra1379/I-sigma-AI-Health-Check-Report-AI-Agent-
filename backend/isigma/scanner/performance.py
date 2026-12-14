@@ -13,6 +13,10 @@ from .http import Page, assets, gather_limited, probe
 
 async def pagespeed(url: str, strategy: str = "mobile") -> dict:
     """Google PageSpeed Insights. Works without a key at low volume; set PAGESPEED_API_KEY for more."""
+    from urllib.parse import urlparse
+    host = (urlparse(url).hostname or "").lower()
+    if host in ("localhost",) or host.startswith(("127.", "10.", "192.168.")) or host.endswith(".local"):
+        return {"error": "Google cannot reach a local address"}  # it would only time out
     params = {"url": url, "strategy": strategy, "category": "performance"}
     if settings.psi_key:
         params["key"] = settings.psi_key
@@ -130,7 +134,7 @@ async def check(c: httpx.AsyncClient, page: Page, rendered: dict, psi: dict | No
         dv = (rendered["desktop"].get("vitals") or {})
         m.update({"lcp_mobile_ms": mv.get("lcp"), "tbt_mobile_ms": mv.get("tbt"), "cls": mv.get("cls"), "requests": dv.get("requests"),
                   "page_bytes": dv.get("bytes"), "third_party": dv.get("thirdParty", [])[:15],
-                  "fcp_ms": dv.get("fcp")})
+                  "fcp_ms": dv.get("fcp"), "fcp_mobile_ms": mv.get("fcp"), "load_ms": dv.get("load")})
         lcp = mv.get("lcp") or 0
         if lcp > 2500:
             out.append(finding("perf.lcp", "performance", f"The main content appears after {lcp / 1000:.1f} s on phones",

@@ -205,6 +205,7 @@ class ISigma_Backup {
 				if ( array_key_exists( 'htaccess', $d ) && null !== $d['htaccess'] ) {
 					@file_put_contents( ABSPATH . '.htaccess', $d['htaccess'] );
 				}
+				ISigma_Hardening::sync_files(); // uploads rule and firewall loader follow the restored toggles
 				return array( 'ok' => true, 'message' => 'Settings restored: ' . $rp['label'] );
 
 			case 'file_quarantine':

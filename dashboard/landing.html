@@ -1,0 +1,244 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>iSigma · The one-stop platform that checks, fixes and protects every website</title>
+<meta name="description" content="iSigma checks your websites like a visitor, a hacker and Google would, fixes the safe problems itself with a restore point and automatic rollback, watches them 24/7 and emails client-ready reports.">
+<link rel="icon" type="image/jpeg" href="/assets/logo.jpg">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/assets/landing.css">
+</head>
+<body>
+<div class="progress" id="progress"></div>
+
+<!-- ============================================================ nav -->
+<header class="nav" id="nav">
+  <a class="logo" href="/"><img src="/assets/logo.jpg" alt=""><span>iSigma</span></a>
+  <nav class="links"><a href="#features">Platform</a><a href="#why">Why iSigma</a><a href="#how">How it works</a><a href="#platforms">Any website</a><a href="#pricing">Pricing</a><a href="#faq">FAQ</a></nav>
+  <div class="nav-cta"><a class="link" href="/login">Sign in</a><a class="btn btn-sm" href="/register">Start now</a><button class="burger" id="burger" aria-label="Menu"><i></i><i></i></button></div>
+</header>
+
+<!-- ============================================================ hero -->
+<section class="hero" id="top">
+  <canvas id="globe" aria-hidden="true"></canvas>
+  <div class="hero-glow g1" data-speed="0.25"></div><div class="hero-glow g2" data-speed="-0.15"></div>
+  <div class="grid-floor" aria-hidden="true"></div>
+  <div class="hero-in">
+    <a class="eyebrow reveal" href="#features"><span class="dot"></span>AI site reliability · one stop for every website<span class="arr">→</span></a>
+    <h1 class="reveal d1">Every website <span class="grad">checked, fixed</span> and&nbsp;protected.<br><span class="grad2">In one place.</span></h1>
+    <p class="lead reveal d2">iSigma looks at your sites the way a visitor, a hacker and Google do, explains every problem in plain words,
+      <b>fixes the safe ones itself</b> with a restore point and automatic rollback, and watches them around the clock.</p>
+    <form class="check reveal d3" id="check" autocomplete="off">
+      <span class="check-ic"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg></span>
+      <input name="url" placeholder="yourwebsite.com" aria-label="Website address" required>
+      <button class="btn">Run a free health check</button>
+    </form>
+    <div class="chips reveal d4"><span>✓ No login needed</span><span>✓ About 30 seconds</span><span>✓ Nothing on your site changes</span></div>
+    <div class="result" id="result" hidden></div>
+  </div>
+
+  <!-- 3D product preview: tilts with the mouse and flattens as you scroll -->
+  <div class="stage" id="stage">
+    <div class="device" id="device">
+      <div class="dv-bar"><i></i><i></i><i></i><span>isigma · Overview</span></div>
+      <div class="dv-body">
+        <div class="dv-side"><b>iSigma</b><span class="on">Overview</span><span>Fix center</span><span>Health report</span><span>Monitoring</span><span>Scheduled reports</span></div>
+        <div class="dv-main">
+          <div class="dv-hero"><div class="dv-grade">B</div><div><b>Your website is doing well</b><small>18 things would make it better · start with faster loading</small></div></div>
+          <div class="dv-tiles"><div class="t-good"><small>Health</small><b>B · 85</b></div><div class="t-mid"><small>Speed</small><b>C · 72%</b></div><div class="t-mid"><small>To improve</small><b>18</b></div><div class="t-good"><small>Online</small><b>100%</b></div></div>
+          <div class="dv-rows"><div><span class="p amber">Fix soon</span>Main content appears after 4.1 s on phones<button>Fix it for me</button></div>
+            <div><span class="p blue">Worth fixing</span>4 browser security headers are missing<button>Fix it for me</button></div>
+            <div><span class="p blue">Worth fixing</span>Images without a text description (6)<button>Fix it for me</button></div></div>
+        </div>
+      </div>
+    </div>
+    <div class="float f1" data-depth="60"><span class="fi ok">✓</span><span><b>Fixed and verified</b><small>Security headers · 38 s · restore point kept</small></span></div>
+    <div class="float f2" data-depth="90"><span class="fi">A</span><span><b>Grade B → A</b><small>+9 since last week</small></span></div>
+    <div class="float f3" data-depth="40"><span class="fi warn">↺</span><span><b>Rolled back safely</b><small>Checkout broke after a plugin update</small></span></div>
+  </div>
+</section>
+
+<!-- ============================================================ marquee -->
+<section class="marquee" aria-label="What iSigma checks">
+  <div class="mq"><div class="mq-track">
+    <span>SSL &amp; HTTPS</span><span>Security headers</span><span>Exposed files</span><span>Malware &amp; blacklists</span><span>Known-vulnerable plugins</span><span>Core Web Vitals</span><span>Phone speed</span><span>Broken CSS &amp; JavaScript</span><span>Broken links</span><span>SEO basics</span><span>Accessibility (WCAG)</span><span>SPF · DMARC · DKIM</span><span>Domain expiry</span><span>Database bloat</span><span>Uptime 24/7</span><span>Secrets in code</span>
+    <span>SSL &amp; HTTPS</span><span>Security headers</span><span>Exposed files</span><span>Malware &amp; blacklists</span><span>Known-vulnerable plugins</span><span>Core Web Vitals</span><span>Phone speed</span><span>Broken CSS &amp; JavaScript</span><span>Broken links</span><span>SEO basics</span><span>Accessibility (WCAG)</span><span>SPF · DMARC · DKIM</span><span>Domain expiry</span><span>Database bloat</span><span>Uptime 24/7</span><span>Secrets in code</span>
+  </div></div>
+</section>
+
+<!-- ============================================================ numbers -->
+<section class="numbers">
+  <div class="num reveal"><b data-count="8">0</b><span>areas in every health check</span></div>
+  <div class="num reveal d1"><b data-count="100" data-suffix="+">0</b><span>parameters, each pass / fail / not checked</span></div>
+  <div class="num reveal d2"><b data-count="30" data-suffix=" s">0</b><span>to the first graded report</span></div>
+  <div class="num reveal d3"><b data-count="24" data-suffix="/7">0</b><span>monitoring with automatic rollback</span></div>
+</section>
+
+<!-- ============================================================ one stop: bento -->
+<section class="sec" id="features">
+  <div class="sec-head reveal"><span class="kicker">One stop solution</span><h2>Five tools in one. <span class="grad">And it actually fixes things.</span></h2>
+    <p>Most teams juggle an uptime monitor, a security plugin, a speed tester, an SEO audit and a spreadsheet of client reports. iSigma does all of it, for every site, from one dashboard.</p></div>
+  <div class="bento">
+    <article class="tile big tilt reveal" data-tilt>
+      <div class="tile-ic c-blue"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg></div>
+      <h3>Check: a full health report in 30 seconds</h3>
+      <p>Security, speed on real phones, broken parts, updates, SEO, accessibility, domain and email. Graded A–F per area, with what each problem means for the business.</p>
+      <div class="mini-grades"><span><i class="ga">A</i>Malware</span><span><i class="gb">B</i>Security</span><span><i class="gc">C</i>Speed</span><span><i class="ga">A</i>SEO</span><span><i class="gb">B</i>Email</span><span><i class="ga">A</i>UI</span></div>
+    </article>
+    <article class="tile tilt reveal d1" data-tilt>
+      <div class="tile-ic c-green"><svg viewBox="0 0 24 24"><path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 0 0 5.4-5.4l-2.6 2.6-2.4-.6-.6-2.4z"/></svg></div>
+      <h3>Fix: safe changes, made for you</h3><p>Updates, security headers, caching, image fixes, database clean-up, design fixes inside Elementor or Additional CSS. Each one previewed, approved and verified.</p>
+    </article>
+    <article class="tile tilt reveal d2" data-tilt>
+      <div class="tile-ic c-orange"><svg viewBox="0 0 24 24"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg></div>
+      <h3>Monitor: 24/7, with a safety net</h3><p>Key pages checked every few minutes. If an update breaks the site, iSigma finds the change and restores the previous version on its own.</p>
+    </article>
+    <article class="tile tilt reveal" data-tilt>
+      <div class="tile-ic c-violet"><svg viewBox="0 0 24 24"><path d="M12 3 4 6v6c0 5 3.5 8 8 9 4.5-1 8-4 8-9V6z"/></svg></div>
+      <h3>Protect: firewall and malware scan</h3><p>The iSigma Connector adds a firewall that runs before every plugin, a deep malware scan of files and database, login protection and hidden-admin detection.</p>
+    </article>
+    <article class="tile tilt reveal d1" data-tilt>
+      <div class="tile-ic c-blue"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/></svg></div>
+      <h3>Report: on autopilot</h3><p>Versioned PDF health reports with your grade history, emailed daily, weekly or monthly to you and your clients.</p>
+    </article>
+    <article class="tile wide tilt reveal d2" data-tilt>
+      <div class="tile-ic c-green"><svg viewBox="0 0 24 24"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></svg></div>
+      <h3>Speed graded like the tools you know</h3>
+      <p>Performance (Lighthouse scoring of a real phone test) plus Structure (speed best practices) gives one speed grade, with Web Vitals, page size and fully loaded time.</p>
+      <div class="rings"><div class="ring" style="--v:92;--c:#3ecf6a"><b>92%</b><small>Structure</small></div><div class="ring" style="--v:78;--c:#f5a524"><b>78%</b><small>Performance</small></div><div class="ring" style="--v:84;--c:#4aa3ec"><b>B</b><small>Speed grade</small></div></div>
+    </article>
+  </div>
+</section>
+
+<!-- ============================================================ why: USP -->
+<section class="sec dark" id="why">
+  <div class="parallax-dots" data-speed="0.12"></div>
+  <div class="sec-head reveal"><span class="kicker">Why iSigma</span><h2>Fixed, <span class="grad">not flagged.</span></h2>
+    <p>Other tools hand you a list of problems. iSigma closes the loop: find, explain, fix, verify, and undo if anything goes wrong.</p></div>
+  <div class="usp">
+    <div class="usp-card reveal"><b>01</b><h3>A restore point before every change</h3><p>Every fix, every update, even your host's automatic updates. One click restores any of them.</p></div>
+    <div class="usp-card reveal d1"><b>02</b><h3>Verified in a real browser</h3><p>After a change, iSigma loads your key pages on desktop and phone. If anything breaks, it rolls back by itself.</p></div>
+    <div class="usp-card reveal d2"><b>03</b><h3>A receipt for every fix</h3><p>What changed, the checks it passed and the restore point: proof for you and your clients.</p></div>
+    <div class="usp-card reveal"><b>04</b><h3>Plain words, or every detail</h3><p>Admin mode for owners and clients. Developer mode with fix steps, evidence and raw values for your team.</p></div>
+    <div class="usp-card reveal d1"><b>05</b><h3>Accurate by design</h3><p>A check that could not run shows "not checked", never "passed". Every report is tested against sites with known problems.</p></div>
+    <div class="usp-card reveal d2"><b>06</b><h3>Built for fleets</h3><p>3 sites or 300: one fix center, one activity log, bulk add, scheduled reports and a site switcher that scales.</p></div>
+  </div>
+  <div class="compare reveal">
+    <div class="cmp-row head"><span></span><span>The usual stack</span><span class="me">iSigma</span></div>
+    <div class="cmp-row"><span>Uptime monitoring</span><span>Separate monitor</span><span class="me">✓ Included</span></div>
+    <div class="cmp-row"><span>Security &amp; malware</span><span>Separate plugin</span><span class="me">✓ Included</span></div>
+    <div class="cmp-row"><span>Speed grading</span><span>Separate speed test</span><span class="me">✓ Included</span></div>
+    <div class="cmp-row"><span>SEO, accessibility, email</span><span>Separate audits</span><span class="me">✓ Included</span></div>
+    <div class="cmp-row"><span>Fixes the problems</span><span>You or a developer</span><span class="me">✓ Safe fixes, auto-verified</span></div>
+    <div class="cmp-row"><span>Undo when something breaks</span><span>Restore a backup by hand</span><span class="me">✓ Automatic rollback</span></div>
+    <div class="cmp-row"><span>Client reports</span><span>Built by hand</span><span class="me">✓ Emailed on schedule</span></div>
+  </div>
+</section>
+
+<!-- ============================================================ how it works -->
+<section class="sec" id="how">
+  <div class="sec-head reveal"><span class="kicker">How it works</span><h2>From &ldquo;is my site OK?&rdquo; to <span class="grad">&ldquo;it&rsquo;s handled&rdquo;</span> in four steps.</h2></div>
+  <div class="steps" id="steps">
+    <div class="line"><i id="lineFill"></i></div>
+    <div class="step reveal"><span class="n">1</span><div><h3>Add your websites</h3><p>Paste one address or a hundred. Tell us what each is built with, or let iSigma detect it.</p></div></div>
+    <div class="step reveal"><span class="n">2</span><div><h3>Get the health report</h3><p>A–F grades per area and every problem in plain words, sorted by what to fix first.</p></div></div>
+    <div class="step reveal"><span class="n">3</span><div><h3>Approve the fixes</h3><p>Preview each change. iSigma checks the connection live, saves a restore point and applies it.</p></div></div>
+    <div class="step reveal"><span class="n">4</span><div><h3>Relax: it's verified and watched</h3><p>Key pages are tested after every change and every few minutes after that. Reports arrive by email.</p></div></div>
+  </div>
+</section>
+
+<!-- ============================================================ fix timeline -->
+<section class="sec split">
+  <div class="reveal"><span class="kicker">Safety first</span><h2>Watch a fix happen.</h2>
+    <p class="muted">Every change follows the same safe path. Nothing is changed without a restore point, and nothing stays changed if the site does not pass its checks afterwards.</p>
+    <ul class="ticks"><li>Signed, allowlisted actions only: no arbitrary code</li><li>Tested on staging first when you connect one</li><li>Your key pages verified on desktop and phone</li><li>Automatic rollback in seconds if anything breaks</li></ul></div>
+  <div class="fixcard tilt reveal d1" data-tilt>
+    <div class="fx-head"><b>Add missing security headers</b><span class="pill-live">● live</span></div>
+    <div class="fx-step" data-t="0"><i>✓</i><span>Connection checked<small>WordPress accepts fixes · signed request</small></span></div>
+    <div class="fx-step" data-t="1"><i>✓</i><span>Restore point saved<small>rp_8f21 · 1.2 MB</small></span></div>
+    <div class="fx-step" data-t="2"><i>✓</i><span>Change applied<small>5 headers added</small></span></div>
+    <div class="fx-step" data-t="3"><i>✓</i><span>Key pages verified<small>/, /shop, /checkout · desktop and phone</small></span></div>
+    <div class="fx-step done" data-t="4"><i>★</i><span>Fixed and verified<small>Receipt #1042 · grade B → A</small></span></div>
+  </div>
+</section>
+
+<!-- ============================================================ platforms -->
+<section class="sec" id="platforms">
+  <div class="sec-head reveal"><span class="kicker">Any website</span><h2>WordPress, apps, PHP, CMS, builders. <span class="grad">One platform.</span></h2>
+    <p>Each site gets the checks for what it is built with. WordPress sites can add the free Connector for the inside view and one-click fixes; every other site is checked by its link, with exact fix steps for your developer.</p></div>
+  <div class="orbit-wrap reveal">
+    <div class="orbit">
+      <div class="core"><img src="/assets/logo.jpg" alt="iSigma"></div>
+      <div class="ring r1"><span style="--a:0deg">WordPress</span><span style="--a:120deg">PHP · Laravel</span><span style="--a:240deg">Static sites</span></div>
+      <div class="ring r2"><span style="--a:60deg">React · Next.js</span><span style="--a:180deg">Shopify · Wix</span><span style="--a:300deg">Joomla · Drupal</span></div>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================ modes -->
+<section class="sec dark">
+  <div class="sec-head reveal"><span class="kicker">Admin and Developer mode</span><h2>Simple for owners. <span class="grad">Complete for developers.</span></h2></div>
+  <div class="modes reveal">
+    <div class="mode-switch" role="tablist"><button class="on" data-m="admin">Admin</button><button data-m="dev">Developer</button><i id="modeKnob"></i></div>
+    <div class="mode-view" id="modeView">
+      <div class="mv admin on"><div class="mv-row"><span class="p amber">Fix soon</span><div><b>The page takes 4.1 s to appear on phones</b><small>Slow pages lose shoppers before they reach the cart.</small></div><button>Fix it for me</button></div>
+        <div class="mv-row"><span class="p blue">Worth fixing</span><div><b>Admin usernames are visible to the public</b><small>It makes guessing passwords easier.</small></div><button>Fix it for me</button></div></div>
+      <div class="mv dev"><div class="code"><span class="c1">P2 · perf.lcp</span> Largest Contentful Paint 4120 ms (lab, phone)<br><span class="c2">Fix:</span> compress hero.jpg (1.8 MB → WebP), defer 3 render-blocking scripts, enable page cache<br>
+        <span class="c3">Policy:</span> approval · risk tier L1 · restore point required<br><span class="c1">P3 · sec.user_enum</span> GET /wp-json/wp/v2/users → 200 (4 users)<br><span class="c2">Fix:</span> playbook toggle(block_user_enum=true) · verify key pages</div></div>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================ reports -->
+<section class="sec split rev">
+  <div class="papers reveal" id="papers">
+    <div class="paper p3" data-depth="20"></div><div class="paper p2" data-depth="40"></div>
+    <div class="paper p1" data-depth="70"><div class="pp-head"><img src="/assets/logo.jpg" alt=""><b>Website Health Report</b><span>v7</span></div>
+      <div class="pp-grade"><i>A</i><div><b>92/100</b><small>Excellent · +6 since v6</small></div></div><div class="pp-lines"><i></i><i></i><i style="width:70%"></i><i style="width:85%"></i></div>
+      <div class="pp-bars"><i style="height:40%"></i><i style="height:55%"></i><i style="height:62%"></i><i style="height:80%"></i><i style="height:92%"></i></div></div>
+    <div class="mailpop" data-depth="110">✉ <b>Report sent</b> to 3 people · every Monday 09:00</div>
+  </div>
+  <div class="reveal d1"><span class="kicker">Reports</span><h2>Client-ready reports, <span class="grad">on schedule.</span></h2>
+    <p class="muted">Versioned PDFs with your grade history, the issues to fix first, Web Vitals, every fix with its receipt and a monthly care summary. Emailed daily, weekly or monthly from your own address.</p>
+    <ul class="ticks"><li>Report v1, v2, v3… with an ID on every page</li><li>What changed since the last check</li><li>Failed emails retried automatically</li></ul></div>
+</section>
+
+<!-- ============================================================ pricing -->
+<section class="sec" id="pricing">
+  <div class="sec-head reveal"><span class="kicker">Pricing</span><h2>Simple plans. <span class="grad">Every feature that matters.</span></h2><p>Monthly billing. Upgrade any time. Your dashboard opens right after payment.</p></div>
+  <div class="prices" id="prices"></div>
+</section>
+
+<!-- ============================================================ faq -->
+<section class="sec narrow" id="faq">
+  <div class="sec-head reveal"><span class="kicker">FAQ</span><h2>Questions, answered.</h2></div>
+  <div class="faq reveal">
+    <details><summary>Does iSigma change anything on my site during the free check?</summary><p>No. The free health check looks from the outside, like a visitor would. Nothing is installed and nothing changes.</p></details>
+    <details><summary>How does iSigma fix things safely?</summary><p>Only allowlisted, signed actions are used. Before each change a restore point is saved, afterwards your key pages are tested on desktop and phone, and if anything looks wrong the change is rolled back automatically. You approve fixes unless you switch on Autopilot.</p></details>
+    <details><summary>My site is not WordPress. Does it still work?</summary><p>Yes. JavaScript apps, PHP and Laravel, Joomla, Drupal, Shopify, Wix and static sites are all checked by their link, with platform-specific checks and exact fix steps for your developer.</p></details>
+    <details><summary>Can my clients get the reports?</summary><p>Yes. Schedule the PDF report daily, weekly or monthly to any email addresses. Admin mode keeps the dashboard simple enough to share with a client.</p></details>
+    <details><summary>Which payment methods are accepted?</summary><p>UPI, cards, net banking and wallets through Razorpay, cards and wallets through Stripe, or bank transfer with an invoice.</p></details>
+    <details><summary>Is my data safe?</summary><p>Every request to your WordPress site is signed and time-limited, passwords are stored encrypted, and each company only ever sees its own websites.</p></details>
+  </div>
+</section>
+
+<!-- ============================================================ CTA -->
+<section class="final">
+  <div class="final-in reveal"><h2>Stop flagging. <span class="grad">Start fixing.</span></h2><p>Run a free health check now, or create your company account in two minutes.</p>
+    <div class="final-btns"><a class="btn" href="/register">Create your account</a><a class="btn ghost" href="#top" id="toCheck">Run a free check</a></div></div>
+</section>
+<footer class="foot"><div class="logo"><img src="/assets/logo.jpg" alt=""><span>iSigma</span></div><span>AI site reliability · check, fix, monitor and report on every website</span>
+  <span><a href="/login">Sign in</a> · <a href="/register">Create account</a> · <a href="#pricing">Pricing</a></span><small>© <span id="yr"></span> iSigma Solutions</small></footer>
+
+<script src="/assets/landing.js"></script>
+<script type="module">
+  // 3D hero: a slowly turning globe of website "nodes" linked by light. Loaded from a CDN; the page works without it.
+  try {
+    const THREE = await import("https://unpkg.com/three@0.160.0/build/three.module.js");
+    window.ISIGMA_GLOBE && window.ISIGMA_GLOBE(THREE);
+  } catch (e) { document.body.classList.add("no3d"); }
+</script>
+</body>
+</html>

@@ -408,6 +408,112 @@ async def outside(c, home) -> tuple[list[dict], dict]:
     return out, info
 
 
+# ====================================================================== bloat report (charts + common problems)
+def bloat(a: dict) -> dict:
+    """Numbers for the charts: where the space goes (largest tables) and what the clutter is made of."""
+    if not a or not a.get("ok"):
+        return {}
+    tables = sorted(a.get("tables") or [], key=lambda t: -(t.get("data_mb", 0) + t.get("index_mb", 0)))
+    total = sum(t.get("data_mb", 0) + t.get("index_mb", 0) for t in tables) or 0.0
+    top = [{"name": t["name"], "mb": round(t.get("data_mb", 0) + t.get("index_mb", 0), 2), "rows": t.get("rows"),
+            "owner": t.get("owner") or "", "status": t.get("status") or "", "overhead_mb": t.get("overhead_mb", 0)} for t in tables[:10]]
+    rest = round(total - sum(x["mb"] for x in top), 2)
+    clutter = sorted(([ITEMS[k][0], int(v)] for k, v in (a.get("cleanup") or {}).items() if k in ITEMS and v), key=lambda x: -x[1])
+    owners: dict[str, float] = {}
+    for t in tables:
+        k = {"core": "WordPress core", "leftover": "Removed plugins (leftover)", "archived": "Archived by iSigma"}.get(t.get("status"), t.get("owner") or "Unknown")
+        owners[k] = owners.get(k, 0) + t.get("data_mb", 0) + t.get("index_mb", 0)
+    by_owner = sorted(([k, round(v, 2)] for k, v in owners.items()), key=lambda x: -x[1])[:8]
+    return {"total_mb": round(total, 2), "top_tables": top, "other_mb": max(0, rest), "clutter": clutter[:12], "by_owner": by_owner,
+            "overhead_mb": a.get("overhead_mb"), "autoload_kb": (a.get("autoload") or {}).get("total_kb")}
+
+
+# (id, problem, why it matters) - the database problems WordPress sites run into most often
+COMMON = [
+    ("revisions", "Post revision bloat", "Every save keeps a full copy of the page; busy sites collect tens of thousands."),
+    ("transients", "Expired transients piling up", "Plugins cache data in wp_options; expired entries are often never removed."),
+    ("autoload", "Autoloaded options too large", "Everything marked autoload is read on every page view, before anything else."),
+    ("orphans", "Orphaned metadata", "Fields of deleted posts, comments, terms and users stay behind in the meta tables."),
+    ("spam", "Spam and trashed comments", "Spam bots fill the comments tables; WordPress keeps them until emptied."),
+    ("action_scheduler", "Action Scheduler log bloat", "WooCommerce and other plugins log every background task, often millions of rows."),
+    ("wc_sessions", "Expired WooCommerce sessions", "Visitor carts stay in the database after they expire."),
+    ("leftover", "Tables left by removed plugins", "Deleting a plugin rarely deletes its tables."),
+    ("overhead", "Fragmented tables (overhead)", "Deleted rows leave gaps; tables stay bigger and slower until optimized."),
+    ("myisam", "Old MyISAM tables", "MyISAM locks whole tables and can be damaged by a crash; InnoDB is the standard."),
+    ("primary_key", "Tables without a primary key", "Slow updates and broken replication / backups on some hosts."),
+    ("backend", "Slow uncached pages (database / PHP)", "Logged-in users, carts and search always get uncached pages."),
+    ("page_cache", "No page cache in front of the database", "Without it every visit builds the page from the database."),
+    ("server", "Database server version and memory", "Old servers are slower and unpatched; too little memory forces disk reads."),
+]
+
+
+def common_issues(a: dict, out: dict | None, is_wp: bool) -> list[dict]:
+    """Status of every common problem: found, ok, or unknown (needs the Connector / a read-only connection)."""
+    ok = bool(a and a.get("ok"))
+    clean = {k: _n(v) for k, v in ((a or {}).get("cleanup") or {}).items()}
+    tables = (a or {}).get("tables") or []
+    al = ((a or {}).get("autoload") or {}).get("total_kb")
+    srv = (a or {}).get("server") or {}
+    out = out or {}
+    res = []
+
+    def put(i, status, detail):
+        title, why = next((t, w) for k, t, w in COMMON if k == i)
+        res.append({"id": i, "title": title, "why": why, "status": status, "detail": detail})
+
+    def count(i, keys, limit, unit):
+        if not ok or a.get("mode") != "wordpress":
+            return put(i, "unknown", "Needs the iSigma Connector" if is_wp else "WordPress only")
+        n = sum(clean.get(k, 0) for k in keys)
+        put(i, "found" if n >= limit else "ok", f"{n:,} {unit}")
+
+    count("revisions", ["revisions"], 200, "old revisions")
+    count("transients", ["expired_transients"], 100, "expired transients")
+    if ok and al is not None:
+        put("autoload", "found" if al >= 800 else "ok", f"{al:,} KB autoloaded (budget 800 KB)")
+    else:
+        put("autoload", "unknown", "Needs the iSigma Connector" if is_wp else "WordPress only")
+    count("orphans", ["orphan_postmeta", "orphan_commentmeta", "orphan_termmeta", "orphan_usermeta", "orphan_relationships"], 100, "orphaned rows")
+    count("spam", ["spam_comments", "trashed_comments"], 100, "spam / trashed comments")
+    count("action_scheduler", ["action_scheduler"], 1000, "old task-log rows")
+    count("wc_sessions", ["wc_sessions"], 100, "expired sessions")
+    if ok:
+        left = [t for t in tables if t.get("status") == "leftover"]
+        put("leftover", "found" if left else "ok", f"{len(left)} leftover table{'s' if len(left) != 1 else ''}" + (f" ({round(sum(t['data_mb'] + t['index_mb'] for t in left), 1)} MB)" if left else ""))
+        ov = a.get("overhead_mb") or 0
+        put("overhead", "found" if ov >= 5 else "ok", f"{ov} MB reclaimable")
+        my = [t for t in tables if t.get("engine") == "MyISAM"]
+        put("myisam", "found" if my else "ok", f"{len(my)} MyISAM table{'s' if len(my) != 1 else ''}")
+        nopk = [t for t in tables if t.get("pk") is False]
+        put("primary_key", "found" if nopk else ("ok" if any("pk" in t for t in tables) else "unknown"),
+            f"{len(nopk)} table{'s' if len(nopk) != 1 else ''} without a primary key" if any("pk" in t for t in tables) else "Checked with a read-only connection")
+        old = bool(server_findings(srv))
+        put("server", "found" if old else ("ok" if srv.get("version") else "unknown"),
+            f"{srv.get('type', '')} {srv.get('version', '')}".strip() + (f", {srv['buffer_pool_mb']} MB buffer pool" if srv.get("buffer_pool_mb") else "") or "not visible")
+    else:
+        for i in ("leftover", "overhead", "myisam", "primary_key", "server"):
+            put(i, "unknown", "Needs the iSigma Connector" if is_wp else "Needs a read-only database connection")
+    fresh, cached = out.get("ttfb_uncached_ms"), out.get("ttfb_cached_ms")
+    if fresh:
+        put("backend", "found" if fresh >= 1500 else "warn" if fresh >= 800 else "ok", f"uncached page built in {fresh / 1000:.2f} s (cached {(cached or 0) / 1000:.2f} s)")
+    else:
+        put("backend", "unknown", "Measured during the next health check")
+    if out:
+        put("page_cache", "ok" if out.get("page_cache") else "warn", out.get("page_cache") or "no page-cache header seen")
+    else:
+        put("page_cache", "unknown", "Measured during the next health check")
+    order = {k: n for n, (k, _, _) in enumerate(COMMON)}
+    return sorted(res, key=lambda x: order[x["id"]])
+
+
+def history_point(a: dict) -> dict | None:
+    if not a or not a.get("ok"):
+        return None
+    s = summary_for(a)
+    return {"size_mb": a.get("size_mb"), "clutter": s.get("clutter_rows"), "autoload_kb": (a.get("autoload") or {}).get("total_kb"),
+            "overhead_mb": a.get("overhead_mb"), "score": s.get("score")}
+
+
 # ====================================================================== orchestration
 async def analyze(site_or_none: dict | None, connector, is_wp: bool, keep_revisions: int = 3) -> dict:
     """Inside analysis for the Database tab: Connector for WordPress, else a read-only connection if configured."""

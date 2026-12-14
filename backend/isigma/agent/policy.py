@@ -41,6 +41,7 @@ TOGGLES = {
     "defer_js": ("L2", "Defer non-critical scripts"),
     "limit_login": ("L1", "Block password guessing (lock an IP after 5 failed logins)"),
     "firewall": ("L2", "Turn on the web application firewall"),
+    "block_php_uploads": ("L1", "Stop PHP from running in the uploads folder"),
     "allow_indexing": ("L2", "Let search engines index the site"),
 }
 

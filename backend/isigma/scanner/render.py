@@ -132,6 +132,10 @@ def available() -> bool:
     return importlib.util.find_spec("playwright") is not None
 
 
+class _Blocked(Exception):
+    pass
+
+
 async def _one(browser, url: str, mobile: bool, tag: str, run_axe: bool) -> dict:
     ctx_args = {"bypass_csp": True, "ignore_https_errors": True, "user_agent": settings.user_agent}
     if mobile:
@@ -155,6 +159,16 @@ async def _one(browser, url: str, mobile: bool, tag: str, run_axe: bool) -> dict
     try:
         resp = await page.goto(url, wait_until="load", timeout=45000)
         res["status"] = resp.status if resp else 0
+        await page.wait_for_timeout(600)
+        from .http import challenge_of
+        try:
+            title = await page.title()
+        except Exception:
+            title = ""
+        blocked = challenge_of(title, page.url)
+        if blocked:
+            res["blocked"] = blocked
+            raise _Blocked()
         try:
             await page.wait_for_load_state("networkidle", timeout=8000)
         except Exception:
@@ -183,8 +197,14 @@ async def _one(browser, url: str, mobile: bool, tag: str, run_axe: bool) -> dict
                     "data: (n.any[0] && n.any[0].data && typeof n.any[0].data === 'object') ? n.any[0].data : null}; })})) }")
             except Exception as e:
                 res["axe_error"] = str(e)[:120]
+    except _Blocked:
+        pass
     except Exception as e:
-        res["error"] = f"{type(e).__name__}: {e}"[:200]
+        msg = f"{type(e).__name__}: {e}"
+        if "ERR_HTTP2_PROTOCOL_ERROR" in msg or "ERR_CONNECTION_RESET" in msg or "ERR_EMPTY_RESPONSE" in msg:
+            res["blocked"] = "the host's bot protection (the connection was refused for automated browsers)"
+        else:
+            res["error"] = msg[:200]
     res["ms"] = int((time.perf_counter() - t0) * 1000)
     res["console_errors"] = list(dict.fromkeys(console))[:15]
     res["page_errors"] = list(dict.fromkeys(pageerrors))[:10]

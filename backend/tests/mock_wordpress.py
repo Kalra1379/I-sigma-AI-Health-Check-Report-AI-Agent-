@@ -15,6 +15,7 @@ import time
 
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse
+from isigma.connector.client import sign_v2
 
 KEY = "k" * 64
 
@@ -62,11 +63,11 @@ def make_app() -> FastAPI:
         return HTMLResponse("body{color:#111}", media_type="text/css")
 
     def verify(route: str, body: bytes, h) -> bool:
-        ts, nonce, sig = h.get("x-isigma-timestamp"), h.get("x-isigma-nonce"), h.get("x-isigma-signature")
-        if not (ts and nonce and sig) or abs(time.time() - int(ts)) > 300 or nonce in state["nonces"]:
+        # same rules as the Connector 1.5: v2 signature (method + route + query + body), digits-only timestamp
+        ts, nonce, sig = h.get("x-isigma-timestamp"), h.get("x-isigma-nonce"), h.get("x-isigma-signature-v2")
+        if not (ts and nonce and sig) or not ts.isdigit() or abs(time.time() - int(ts)) > 300 or nonce in state["nonces"]:
             return False
-        exp = hmac.new(KEY.encode(), f"{ts}\n{nonce}\n{route}\n{hashlib.sha256(body).hexdigest()}".encode(),
-                       hashlib.sha256).hexdigest()
+        exp = sign_v2(KEY, "POST", route, {}, ts, nonce, body)
         if not hmac.compare_digest(exp, sig):
             return False
         state["nonces"].add(nonce)

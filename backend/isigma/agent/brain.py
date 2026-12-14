@@ -21,10 +21,15 @@ def _rule_headline(scan: dict) -> dict:
     urgent = [f for f in fs if f["severity"] in ("critical", "high")]
     n = len(urgent)
     cats = list(dict.fromkeys(CATEGORIES[f["category"]] for f in urgent))
-    if not scan.get("reachable", True):
+    if scan.get("blocked"):
+        head = "We could not check this site: its bot protection blocked iSigma"
+    elif not scan.get("reachable", True):
         head = "Your site is not responding"
     elif n == 0:
-        head = "Your site is in good shape" if fs else "Your site is healthy"
+        overall = (scan.get("score") or {}).get("overall", 100)
+        # the headline never contradicts the grade: "good shape" only for A and B
+        head = ("Your site is healthy" if not fs else "Your site is in good shape" if overall >= 80
+                else f"Your site works, but {len(fs)} smaller issues hold its grade back")
     elif n <= 3:
         word = ["", "one issue is", "two issues are", "three issues are"][n]
         head = f"Your site works, but {word} putting it at risk"
@@ -32,9 +37,14 @@ def _rule_headline(scan: dict) -> dict:
         head = f"{n} issues need attention, mostly in {' and '.join(cats[:2])}"
     top = urgent[:3] or fs[:3]
     parts = [f["title"][0].lower() + f["title"][1:] for f in top]
+    if not scan.get("reachable", True):
+        f0 = scan["findings"][0] if scan["findings"] else {}
+        return {"headline": head, "source": "rules",
+                "summary": f"We tried to load {scan['url']} but could not check it: {f0.get('detail') or 'no answer'}. "
+                           f"{f0.get('action', '')}"}
     summary = (f"We checked {scan['url']} from the outside"
                + (" and through the iSigma Connector" if scan.get("sources", {}).get("connector") else "")
-               + f" and found {len(fs)} things to improve. "
+               + (f" and found {len(fs)} thing{'s' if len(fs) != 1 else ''} to improve. " if scan.get("reachable", True) else ". ")
                + ("The most important: " + "; ".join(parts) + "." if parts else "Nothing urgent was found."))
     return {"headline": head, "summary": summary, "source": "rules"}
 

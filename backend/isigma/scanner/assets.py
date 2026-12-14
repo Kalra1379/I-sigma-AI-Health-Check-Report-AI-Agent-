@@ -15,6 +15,7 @@ import httpx
 from . import wordpress
 from .findings import finding, stable_id
 from .http import Page, assets, gather_limited, probe
+from .http import get as http_get
 
 CSS_URL = re.compile(r"url\(\s*['\"]?([^'\")]+)['\"]?\s*\)")
 
@@ -31,9 +32,9 @@ def _component(url: str) -> str:
     return urlparse(url).netloc
 
 
-async def _get_css(c: httpx.AsyncClient, url: str) -> dict:
+async def _get_css(c: httpx.AsyncClient, url: str, referer: str = "") -> dict:
     try:
-        r = await c.get(url, timeout=15)
+        r = await http_get(c, url, timeout=15, headers={"Referer": referer} if referer else None)
         return {"url": url, "status": r.status_code, "ctype": r.headers.get("content-type", ""),
                 "text": r.text if r.status_code == 200 else "", "size": len(r.content),
                 "encoding": r.headers.get("content-encoding"), "cache": r.headers.get("cache-control", "")}
@@ -64,7 +65,7 @@ async def check(c: httpx.AsyncClient, page: Page, pages: list[Page]) -> tuple[li
     stats = {"css": len(a["css"]), "js": len(a["js"]), "img": len(a["img"])}
 
     # Stylesheets: fetch fully so we can inspect them
-    css_res = await gather_limited([_get_css(c, x["url"]) for x in a["css"]], 8)
+    css_res = await gather_limited([_get_css(c, x["url"], page.final_url) for x in a["css"]], 8)
     broken_css, bad_syntax, css_refs = [], [], []
     for r in css_res:
         if r["status"] != 200:
@@ -104,7 +105,8 @@ async def check(c: httpx.AsyncClient, page: Page, pages: list[Page]) -> tuple[li
         if u not in seen:
             seen.add(u)
             uniq.append((u, k))
-    res = await gather_limited([probe(c, u, method="GET", max_bytes=64) for u, _ in uniq], 10)
+    # browsers send the page as Referer; some CDNs (e.g. Elementor's) answer 400 without it
+    res = await gather_limited([probe(c, u, method="GET", max_bytes=64, headers={"Referer": page.final_url}) for u, _ in uniq], 10)
     broken = [(u, k, r["status"]) for (u, k), r in zip(uniq, res) if r["status"] >= 400 or r["status"] == 0]
     by_kind: dict[str, list] = {}
     for u, k, s in broken:

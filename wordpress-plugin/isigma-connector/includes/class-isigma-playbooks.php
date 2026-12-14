@@ -18,7 +18,7 @@ class ISigma_Playbooks {
 	const TOGGLES = array( 'security_headers', 'disable_xmlrpc', 'block_user_enumeration', 'hide_versions',
 		'disable_file_editor', 'hide_errors', 'safe_default_role', 'force_https_content', 'force_https_redirect',
 		'block_directory_listing', 'lazy_load_media', 'browser_cache', 'gzip', 'remove_emoji', 'seo_basics',
-		'enable_sitemap', 'defer_js', 'allow_indexing', 'firewall', 'limit_login' );
+		'enable_sitemap', 'defer_js', 'allow_indexing', 'firewall', 'limit_login', 'block_php_uploads' );
 
 	public static function run( $playbook, $p ) {
 		if ( '1' !== (string) get_option( 'isigma_writes_allowed', '0' ) ) {
@@ -331,7 +331,11 @@ class ISigma_Playbooks {
 		if ( 'allow_indexing' === $name ) {
 			update_option( 'blog_public', $value ? '1' : '0' );
 		}
-		$note = '';
+		$note  = '';
+		$notes = ISigma_Hardening::sync_files();
+		if ( $notes && in_array( $name, array( 'firewall', 'block_php_uploads' ), true ) ) {
+			$note = ' (' . implode( '; ', $notes ) . ')';
+		}
 		if ( $ht ) {
 			$w = ISigma_Hardening::write_htaccess();
 			if ( is_wp_error( $w ) ) {
@@ -402,7 +406,7 @@ class ISigma_Playbooks {
 		}
 		$qdir = ISigma_Backup::ensure_dir() . '/quarantine';
 		wp_mkdir_p( $qdir );
-		$to = $qdir . '/' . gmdate( 'YmdHis' ) . '-' . str_replace( '/', '_', $rel );
+		$to = $qdir . '/' . gmdate( 'YmdHis' ) . '-' . str_replace( '/', '_', $rel ) . '.quarantined'; // never executable or downloadable as-is
 		if ( ! @rename( $from, $to ) ) {
 			return self::fail( 'Could not move ' . $rel . ' (file permissions).' );
 		}

@@ -48,6 +48,15 @@ def ui_findings(r: dict) -> list[dict]:
     if not r.get("available"):
         return out
     d, m = r["desktop"], r["mobile"]
+    if d.get("blocked") or m.get("blocked"):
+        who = d.get("blocked") or m.get("blocked")
+        out.append(finding("ui.browser_blocked", "ui", f"Browser checks were stopped by {who}", "info",
+                           "The host shows automated browsers a robot challenge, so iSigma could not test JavaScript errors, "
+                           "phone layout and real loading speed. Real visitors are not affected.",
+                           "Allow iSigma in the host's bot protection (SiteGround: Site Tools → Security → Bot protection / "
+                           "ask support to allowlist the iSigma server IP; Cloudflare: a WAF skip rule for the iSigma server IP), "
+                           "or connect WordPress so the inside checks still run.", detail=f"Blocked by {who}", owner="you"))
+        return out
     if d.get("error"):
         out.append(finding("ui.render_error", "ui", "The page did not finish loading in a real browser", "high",
                            "Visitors on slow connections may see a blank or half-built page.",
@@ -110,7 +119,7 @@ def ui_findings(r: dict) -> list[dict]:
 
 def accessibility_findings(r: dict, home: Page) -> list[dict]:
     out: list[dict] = []
-    axe = (r.get("desktop") or {}).get("axe") if r.get("available") else None
+    axe = (r.get("desktop") or {}).get("axe") if r.get("available") and not (r.get("desktop") or {}).get("blocked") else None
     if axe:
         for v in sorted(axe, key=lambda v: ["critical", "serious", "moderate", "minor"].index(v.get("impact") or "minor")):
             sev = {"critical": "high", "serious": "medium", "moderate": "low", "minor": "low"}[v.get("impact") or "minor"]

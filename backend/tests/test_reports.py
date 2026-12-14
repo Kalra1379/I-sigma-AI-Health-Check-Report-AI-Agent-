@@ -83,3 +83,20 @@ def test_monthly_report():
     assert rep["fixes"]["verified"] == 1 and rep["end"]["score"] > rep["start"]["score"]
     html = builder.monthly_report(rep, site, export.branding())
     assert "What we did this month" in html and "Update plugin x" in html
+
+
+def test_report_versions_and_versioned_pdf_name():
+    from isigma import db
+    from isigma.reports import builder, export
+    from isigma.scanner.findings import score
+    site = db.put("sites", {"id": db.new_id("site_"), "url": "https://versions-test.example", "name": "Versions", "connector": {}})
+    scans = []
+    for i, t in enumerate((1_800_000_000, 1_800_086_400, 1_800_172_800)):
+        scans.append(db.put("scans", {"id": db.new_id("scan_"), "site_id": site["id"], "url": "https://versions-test.example/", "status": "done",
+                                       "reachable": True, "started": t, "score": score([]), "findings": [],
+                                       "platform": {"used": "php", "label": "PHP site", "name": "Laravel", "mode": "link", "checks": []}}))
+    m = builder.report_meta(scans[1], site)
+    assert m["label"] == "v2" and m["report_id"].endswith("-V2") and m["previous"]["version"] == 1 and len(m["history"]) == 2
+    html = builder.health_report(scans[2], site, export.branding())
+    assert "Health report v3" in html and "Report history" in html and "Laravel checks" in html
+    assert "Agent can fix once WordPress is connected" not in html  # not a WordPress site: a developer fixes it

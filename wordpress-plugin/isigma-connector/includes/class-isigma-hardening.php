@@ -68,7 +68,52 @@ class ISigma_Hardening {
 		}
 	}
 
+	/**
+	 * Files that follow the toggles: the uploads/.htaccess rule that stops PHP from running in uploads,
+	 * and the firewall's must-use early loader. Called after every toggle, after a settings restore and
+	 * once after each Connector update. Returns a list of notes (empty when everything was written).
+	 */
+	public static function sync_files() {
+		$notes = array();
+		if ( ! function_exists( 'insert_with_markers' ) ) {
+			require_once ABSPATH . 'wp-admin/includes/misc.php';
+		}
+		$up   = wp_get_upload_dir();
+		$file = trailingslashit( $up['basedir'] ) . '.htaccess';
+		$on   = self::on( 'block_php_uploads' );
+		$rule = $on ? array(
+			'# Uploads hold images and documents only: never run PHP from here.',
+			'<FilesMatch "\.(?i:php\d?|phtml|phar|pht|phps)$">',
+			'  <IfModule mod_authz_core.c>',
+			'    Require all denied',
+			'  </IfModule>',
+			'  <IfModule !mod_authz_core.c>',
+			'    Order allow,deny',
+			'    Deny from all',
+			'  </IfModule>',
+			'</FilesMatch>',
+		) : array();
+		if ( $on || ( file_exists( $file ) && false !== strpos( (string) @file_get_contents( $file ), '# BEGIN iSigma' ) ) ) {
+			if ( ( file_exists( $file ) && ! is_writable( $file ) ) || ( ! file_exists( $file ) && ! is_writable( $up['basedir'] ) ) || ! insert_with_markers( $file, 'iSigma', $rule ) ) {
+				$notes[] = 'uploads/.htaccess is not writable';
+			}
+			$soft = isset( $_SERVER['SERVER_SOFTWARE'] ) ? strtolower( (string) $_SERVER['SERVER_SOFTWARE'] ) : '';
+			if ( $on && $soft && false === strpos( $soft, 'apache' ) && false === strpos( $soft, 'litespeed' ) ) {
+				$notes[] = 'this server (' . $soft . ') ignores .htaccess: ask the host to deny *.php under wp-content/uploads';
+			}
+		}
+		$mu = ISigma_Firewall::sync_mu_loader();
+		if ( is_wp_error( $mu ) ) {
+			$notes[] = 'firewall runs from the plugin (' . $mu->get_error_message() . ')';
+		}
+		update_option( 'isigma_synced_ver', ISIGMA_VERSION, false );
+		return $notes;
+	}
+
 	public static function init() {
+		if ( get_option( 'isigma_synced_ver' ) !== ISIGMA_VERSION ) {
+			self::sync_files(); // first request after an update: write the loader / uploads rule for toggles already on
+		}
 		$pv = self::preview();
 		if ( ! empty( $pv['allow_indexing'] ) ) {
 			add_filter( 'pre_option_blog_public', function () {

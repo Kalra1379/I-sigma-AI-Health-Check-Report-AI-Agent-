@@ -53,6 +53,19 @@ class Settings:
     # Public address of this iSigma server, used for links in reports and the WordPress widget
     public_url: str = os.getenv("ISIGMA_PUBLIC_URL", "").rstrip("/")
 
+    # Accounts: a super admin (sees and runs everything) and company admins (their own sites only, after payment).
+    login_required: bool = _bool("ISIGMA_LOGIN", True)
+    superadmin_email: str = os.getenv("ISIGMA_SUPERADMIN_EMAIL", "indu@isigma").strip().lower()
+    superadmin_password: str = os.getenv("ISIGMA_SUPERADMIN_PASSWORD", "137913")
+    # Payments (all optional). Without Stripe or Razorpay keys, a clearly labelled test mode activates accounts.
+    currency: str = os.getenv("ISIGMA_CURRENCY", "INR").upper()
+    stripe_secret: str = os.getenv("STRIPE_SECRET_KEY", "")
+    razorpay_key_id: str = os.getenv("RAZORPAY_KEY_ID", "")
+    razorpay_secret: str = os.getenv("RAZORPAY_KEY_SECRET", "")
+    payments_test: bool = _bool("ISIGMA_PAYMENTS_TEST", not (os.getenv("STRIPE_SECRET_KEY") or os.getenv("RAZORPAY_KEY_ID"))
+                                and os.getenv("ISIGMA_REQUIRE_TOKEN", "").lower() != "true")
+    bank_details: str = os.getenv("ISIGMA_BANK_DETAILS", "")
+
     @property
     def ai_enabled(self) -> bool:
         return bool(self.anthropic_api_key)

@@ -7,6 +7,7 @@ Every minute it looks for sites that are due:
     plugin/theme change (by us, the host's auto-updates or a person) and the site is
     on Autopilot, the agent restores the previous version, verifies, and writes a receipt.
   * Full health check (default every 24 hours), followed by Autopilot fixes.
+  * Scheduled health reports: daily / weekly / monthly at a set time, emailed as a PDF (schedules.py).
 """
 from __future__ import annotations
 
@@ -17,7 +18,7 @@ import time
 from .. import db, services
 from ..agent import fixer, verifier
 from ..connector.client import for_site
-from . import alerts
+from . import alerts, schedules
 from ..reports import builder, export, monthly
 
 log = logging.getLogger("isigma.monitor")
@@ -121,6 +122,10 @@ async def monthly_reports(site: dict) -> None:
 
 async def tick() -> None:
     now = time.time()
+    try:
+        await schedules.tick(now)  # scheduled health reports by email (run in the background)
+    except Exception:
+        log.exception("report schedules failed")
     for site in db.find("sites", limit=1000):
         try:
             await monthly_reports(site)

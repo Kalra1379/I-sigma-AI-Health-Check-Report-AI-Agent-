@@ -11,6 +11,7 @@ PDF needs nothing else.
 from __future__ import annotations
 
 import base64
+import re
 import time
 from datetime import datetime
 from html import escape
@@ -101,7 +102,12 @@ tr { break-inside: avoid; }
 .issue .cols { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; margin-top: 8px; }
 .issue p { margin: 3px 0 0; color: #374151; }
 .check { display: flex; gap: 8px; align-items: baseline; font-size: 9.5pt; padding: 2px 0; }
-.ok { color: #12704e; font-weight: 700; } .no { color: #b42318; font-weight: 700; } .na { color: #9aa1ad; }
+.meta { display: grid; grid-template-columns: repeat(6, 1fr); gap: 0; border: 1px solid #e3e8f0; border-radius: 12px; margin: 12px 0 0; overflow: hidden; }
+.meta div { padding: 8px 10px; border-right: 1px solid #e3e8f0; } .meta div:last-child { border-right: 0; }
+.meta span { display: block; font-size: 7pt; letter-spacing: .08em; text-transform: uppercase; color: #64748b; font-weight: 700; }
+.meta b { display: block; font-size: 8.5pt; margin-top: 2px; word-break: break-word; }
+.toc2 { margin-top: 12px; } .toc2 ol { columns: 3; margin: 6px 0 0; padding-left: 18px; font-size: 9pt; color: #334155; } .toc2 li { margin: 2px 0; break-inside: avoid; }
+.ok { color: #12704e; font-weight: 700; } .no { color: #b42318; font-weight: 700; } .na { color: #9aa1ad; } .bad { color: #b42318; font-weight: 700; } .mid { color: #b45309; font-weight: 700; }
 .shots { display: grid; grid-template-columns: 3fr 1fr; gap: 10px; align-items: start; }
 .shots img { width: 100%; border: 1px solid #e4e7ee; border-radius: 8px; display: block; }
 .detail { font-family: Consolas, monospace; font-size: 8pt; color: #4b5563; word-break: break-all; margin-top: 4px; }
@@ -169,13 +175,43 @@ def _cwv_block(cwv: dict) -> str:
             'stable pages keep more visitors. Each extra second on a phone loses a share of shoppers before they reach the cart or form.</p></div>')
 
 
+def _speed_block(sp: dict | None) -> str:
+    """GTmetrix-style speed summary: speed grade, Performance %, Structure %, page details."""
+    if not sp:
+        return ""
+    if not sp.get("available"):
+        return f'<div class="card small mut"><b>Speed grade:</b> not calculated. {e(sp.get("why") or "")}</div>'
+    p = sp["page"]
+    det = [("Fully loaded", f'{p["fully_loaded_ms"] / 1000:.1f} s' if p.get("fully_loaded_ms") else None),
+           ("Server response", f'{p["ttfb_ms"]} ms' if p.get("ttfb_ms") else None),
+           ("Page size", f'{p["page_bytes"] / 1048576:.2f} MB' if p.get("page_bytes") else None),
+           ("Requests", p.get("requests")), ("Outside services", p.get("third_party"))]
+    det_html = "".join(f'<td><div class="small mut">{k}</div><b>{e(v)}</b></td>' for k, v in det if v is not None)
+    mrows = "".join(f'<tr><td><b>{e(m["name"])}</b><div class="small mut">{e(m["what"])}</div></td>'
+                    f'<td><b>{_fmt_metric(m)}</b></td><td>{e(m["target"])}</td><td>{int(m["weight"] * 100)} %</td>'
+                    f'<td><span class="pill {_rating_cls(m["rating"])}">{m["score"] if m["score"] is not None else "–"}</span></td></tr>'
+                    for m in sp["metrics"])
+    fails = sp["structure_checks"]["failed"]
+    return (f'<div class="card"><table><tr><td style="width:120px;text-align:center">{_badge(sp["grade"]["letter"], 64)}'
+            f'<div class="small mut">Speed grade</div></td>'
+            f'<td><div class="small mut">Performance</div><b style="font-size:20pt">{sp["performance"]} %</b><div class="small mut">how fast it loads</div></td>'
+            f'<td><div class="small mut">Structure</div><b style="font-size:20pt">{sp["structure"]} %</b><div class="small mut">'
+            f'{sp["structure_checks"]["passed"]}/{sp["structure_checks"]["total"]} best practices</div></td></tr></table>'
+            f'<p class="small mut" style="margin:6px 0">Speed grade = 70 % Performance + 30 % Structure (the method GTmetrix uses). '
+            f'Performance source: {e(sp["source"])}. It does not change the overall health grade.</p>'
+            f'<table><tr>{det_html}</tr></table>'
+            f'<table style="margin-top:8px"><tr><th>Metric</th><th>Result</th><th>Good</th><th>Weight</th><th>Score</th></tr>{mrows}</table>'
+            + (f'<p class="small" style="margin:8px 0 0"><b>Structure to improve:</b> {e("; ".join(fails))}</p>' if fails else "")
+            + '</div>')
+
+
 def _checklist_block(cl: dict) -> str:
     icon = {"pass": ("ok", "✓"), "fail": ("no", "✕"), "n/a": ("na", "–"), "unknown": ("na", "?")}
 
     def row(i: dict) -> str:
         cls, sym = icon[i["status"]]
         muted = ' class="na"' if i["status"] in ("n/a", "unknown") else ""
-        extra = " (needs Connector)" if i["status"] == "unknown" else ""
+        extra = f" (not checked: {i.get('why') or 'needs the Connector'})" if i["status"] == "unknown" else ""
         return f'<div class="check"><span class="{cls}">{sym}</span><span{muted}>{e(i["label"])}{extra}</span></div>'
 
     cards = []
@@ -187,10 +223,20 @@ def _checklist_block(cl: dict) -> str:
     return f'<div class="grid g2">{"".join(cards)}</div>'
 
 
+_NON_WP = {"v": False}  # set per report: sites that are not WordPress have no Connector, so a developer fixes them
+
+
+def _who(f: dict) -> str:
+    d = (f.get("decision") or {}).get("decision")
+    if _NON_WP["v"] and d in ("report", "approval", "auto"):
+        return "Your developer (exact fix included)"
+    return DECISION_TEXT.get(d, "–")
+
+
 def _finding_row(f: dict) -> str:
     detail = f'<div class="detail">{e(f["detail"][:300])}</div>' if f.get("detail") else ""
     effort = f'<br><span class="mut">{e(f["effort"])}</span>' if f.get("effort") else ""
-    who = DECISION_TEXT.get((f.get("decision") or {}).get("decision"), "–")
+    who = _who(f)
     return (f'<tr><td><span class="pri {f["priority"]}">{f["priority"]} · {SEV_LABEL[f["priority"]]}</span></td>'
             f'<td><b>{e(f["title"])}</b><div class="small" style="color:#374151">{e(f["impact"])}</div>'
             f'<div class="small"><b>Fix:</b> {e(f["action"])}</div>{detail}</td>'
@@ -236,9 +282,18 @@ def _executive(real: list[dict], g: dict) -> str:
         who["agent" if d == "auto" else "approval" if d in ("approval", "report") else "person"] += 1
     cols = {"agent": "#12704e", "approval": "#1f6fb2", "person": "#d97706"}
     label = {"agent": "Agent fixes on its own", "approval": "Agent fixes after approval", "person": "Needs a person (host, DNS, expert)"}
+    if _NON_WP["v"]:
+        who = {"approval": who["agent"] + who["approval"], "person": who["person"]}
+        label = {"approval": "Your developer: code or settings change", "person": "You or your host (DNS, hosting, content)"}
     seg = "".join(f'<div style="width:{who[k] / n * 100:.1f}%;background:{cols[k]}"></div>' for k in who if who[k])
     leg = "".join(f'<span><i style="background:{cols[k]}"></i>{label[k]}: <b>{who[k]}</b></span>' for k in who)
-    auto_share = round((who["agent"] + who["approval"]) / n * 100) if real else 100
+    auto_share = round((who.get("agent", 0) + who["approval"]) / n * 100) if real else 100
+    if _NON_WP["v"]:
+        return (f'<h2>Executive summary</h2><div class="grid g2"><div class="card"><h3>Issues by priority</h3>'
+                f'<div style="margin-top:8px">{dist}</div></div>'
+                f'<div class="card"><h3>Who fixes what</h3><div class="stackbar">{seg}</div><div class="legend">{leg}</div>'
+                f'<p class="small" style="margin:10px 0 0">Every issue in this report says what it means for the business and the exact change to make, '
+                f'so your developer or host can fix it without further research.</p></div></div>')
     return (f'<h2>Executive summary</h2><div class="grid g2"><div class="card"><h3>Issues by priority</h3>'
             f'<div style="margin-top:8px">{dist}</div></div>'
             f'<div class="card"><h3>Who fixes what</h3><div class="stackbar">{seg}</div><div class="legend">{leg}</div>'
@@ -263,13 +318,152 @@ def _agent_work(site: dict | None) -> str:
             f'<table><tr><th>Date</th><th>Change</th><th>Result</th><th>Receipt</th></tr>{rows}</table>')
 
 
+def _unreachable_report(scan: dict, site: dict | None, b: dict) -> str:
+    """A check that could not load the site: say why and what to do; never print grades."""
+    f = (scan.get("findings") or [{}])[0]
+    host = urlparse(scan["url"]).hostname
+    title = ("The site's bot protection blocked the check" if scan.get("blocked") else "The site could not be reached")
+    return (_head(f"Website health check · {host}")
+            + _brandbar(b, "Website Health Check", _date(scan.get("started") or scan.get("created")))
+            + f'<div class="band"><div class="label">Prepared for {e((site or {}).get("name") or host)}</div><h1>{e(title)}</h1>'
+            f'<p>{e(scan["url"])}</p></div>'
+            f'<div class="card"><h2>Why</h2><p>{e(f.get("detail") or "No answer from the server.")}</p>'
+            f'<h2>What it means</h2><p>{e(f.get("impact", ""))}</p><h2>What to do</h2><p>{e(f.get("action", ""))}</p>'
+            '<p class="small mut">No grade is given: a site that could not be checked is never scored as healthy or broken.</p></div>'
+            + _foot(b, "Website care by iSigma"))
+
+
+PLAT_TEXT = {
+    "wordpress": "WordPress core, plugin and theme versions, known vulnerabilities, abandoned and unused plugins, XML-RPC, public usernames, version leaks, and (with the Connector) the inside view.",
+    "javascript": "Whether the content is in the HTML before JavaScript runs, public source maps, the size of the app's own JavaScript, framework version disclosure and hydration errors.",
+    "php": "PHP end of life, debug / error pages that leak code and secrets, PHP warnings printed on pages, and public Composer, artisan and log files.",
+    "cms": "Public version files, end-of-life CMS versions and the default admin login address.",
+    "hosted": "Apps and third-party scripts. Server settings are run by the platform: shown for information, they do not lower the grade.",
+    "static": "A static site has no server-side code, so most server risks do not apply.",
+    "other": "The core health check, plus secrets in the code and soft 404s.",
+}
+
+
+def _platform_block(scan: dict) -> str:
+    p = scan.get("platform")
+    if not p:
+        return ""
+    mark = {True: "<span class='ok'>✓</span>", False: "<span class='bad'>✕</span>", None: "<span class='na'>–</span>"}
+    def row(c):
+        det = f"<div class='small mut'>{e(c['detail'])}</div>" if c.get("detail") else ""
+        return f"<tr><td style='width:30px'>{mark.get(c.get('ok'))}</td><td><b class='small'>{e(c['name'])}</b>{det}</td></tr>"
+    rows = "".join(row(c) for c in p.get("checks") or [])
+    how = "by its link and through the iSigma Connector plugin" if p.get("mode") == "connector" else "by its link only (nothing installed on the site)"
+    return (f'<h2>{e(p.get("label") or "Platform")} checks</h2>'
+            f'<p class="small"><b>{e(p.get("name") or p.get("label"))}</b>, checked {how}; platform '
+            f'{"confirmed by the owner" if p.get("declared") not in (None, "auto") else "detected automatically"}. '
+            f'On top of the standard health check we looked at: {e(PLAT_TEXT.get(p.get("used"), PLAT_TEXT["other"]))}</p>'
+            + (f"<table>{rows}</table>" if rows else ""))
+
+
+def _norm_host(url: str) -> str:
+    return (urlparse(url).hostname or "site").lower().removeprefix("www.")
+
+
+def report_meta(scan: dict, site: dict | None) -> dict:
+    """Version of this report: the n-th health check of this site (or of this address, for free checks),
+    a stable report ID, and the previous version for the comparison and history pages."""
+    from .. import __version__
+    host = _norm_host(scan["url"])
+    if site:
+        pool = [x for x in db.find("scans", site["id"], limit=500) if x.get("status") == "done" and x.get("reachable", True)]
+    else:
+        pool = [x for x in db.find("scans", None, limit=800) if not x.get("site_id") and x.get("status") == "done"
+                and x.get("reachable", True) and _norm_host(x.get("url", "")) == host]
+    pool.sort(key=lambda x: x.get("started") or x.get("created") or 0)
+    ids = [x["id"] for x in pool]
+    n = ids.index(scan["id"]) + 1 if scan["id"] in ids else len(ids) + 1
+    when = scan.get("started") or scan.get("created") or time.time()
+    history = [{"version": i + 1, "id": x["id"], "time": x.get("started") or x.get("created"), "score": (x.get("score") or {}).get("overall"),
+                "grade": grading.grade((x.get("score") or {}).get("overall"))["letter"],
+                "issues": sum(1 for f in x.get("findings", []) if f.get("severity") != "info")} for i, x in enumerate(pool[:n])]
+    p = scan.get("platform") or {}
+    return {"version": n, "label": f"v{n}", "report_id": f"ISG-{re.sub(r'[^A-Z0-9]', '', host.split('.')[0].upper())[:10]}-{datetime.fromtimestamp(when).strftime('%Y%m%d')}-V{n}",
+            "checked": when, "generated": time.time(), "app_version": __version__, "history": history,
+            "previous": history[-2] if len(history) > 1 else None, "platform": p.get("name") or p.get("label") or ("WordPress" if (scan.get("wp") or {}).get("is_wp") else "Website"),
+            "mode": "Link + iSigma Connector" if (scan.get("sources") or {}).get("connector") else "Website link only (nothing installed)",
+            "wordpress": bool((scan.get("wp") or {}).get("is_wp")) or p.get("used") == "wordpress"}
+
+
+def _meta_strip(meta: dict) -> str:
+    cells = [("Report", f"Health report {meta['label']}"), ("Report ID", meta["report_id"]), ("Checked", _date(meta["checked"]) + datetime.fromtimestamp(meta["checked"]).strftime(" %H:%M")),
+             ("Platform", meta["platform"]), ("Checked by", meta["mode"]), ("iSigma", f"v{meta['app_version']}")]
+    return '<div class="meta">' + "".join(f"<div><span>{e(k)}</span><b>{e(v)}</b></div>" for k, v in cells) + "</div>"
+
+
+def _toc(items: list[str]) -> str:
+    return ('<div class="card toc2"><b>In this report</b><ol>' + "".join(f"<li>{e(t)}</li>" for t in items) + "</ol></div>")
+
+
+def _history_block(meta: dict) -> str:
+    h = meta.get("history") or []
+    if len(h) < 2:
+        return ('<h2>Report history</h2><p class="small">This is the first health report for this website (v1). '
+                'Every new health check creates the next version, so progress can be compared over time.</p>')
+    rows = ""
+    for i, x in enumerate(reversed(h[-12:])):
+        prev = h[len(h) - 2 - i] if len(h) - 2 - i >= 0 else None
+        delta = (x["score"] or 0) - (prev["score"] or 0) if prev and x["score"] is not None and prev["score"] is not None else None
+        rows += (f"<tr><td><b>v{x['version']}</b>{' (this report)' if x['version'] == meta['version'] else ''}</td><td class='small'>{_date(x['time'])}</td>"
+                 f"<td>{_badge(x['grade'], 22)} {x['score']}</td><td class='small'>{'' if delta is None else ('+' if delta > 0 else '') + str(delta)}</td>"
+                 f"<td class='small'>{x['issues']}</td></tr>")
+    return ('<h2>Report history</h2><p class="small mut" style="margin-top:-4px">Every health check of this website is a new version of this report.</p>'
+            f'<table><tr><th>Version</th><th>Date</th><th>Grade</th><th>Change</th><th>Issues</th></tr>{rows}</table>')
+
+
+def _server_db_block(scan: dict) -> str:
+    """Server, hosting and database page: facts, response times and the common database problems."""
+    m = scan.get("metrics") or {}
+    tls = (scan.get("security_info") or {}).get("tls") or {}
+    dbo = (scan.get("database") or {}).get("outside") or {}
+    rep = scan.get("db_report") or {}
+    facts = [("Hosting / platform", m.get("host_platform")), ("Web server", m.get("server")), ("Powered by (header)", m.get("powered_by")),
+             ("Encryption", f"{tls.get('protocol', '')} · {tls.get('issuer', '')} · {tls.get('days_left')} days left" if tls else None),
+             ("Compression", m.get("compression")), ("Page cache", dbo.get("page_cache") or "no page-cache header seen"),
+             ("Third-party domains", len(m.get("third_party") or []) if isinstance(m.get("third_party"), list) else m.get("third_party")),
+             ("Page weight", f"{round((m.get('page_bytes') or 0) / 1048576, 2)} MB in {m.get('requests')} requests" if m.get("page_bytes") else None)]
+    rows = "".join(f"<tr><td class='small mut' style='width:34%'>{e(k)}</td><td class='small'>{e(v)}</td></tr>" for k, v in facts if v not in (None, "", 0))
+    c, u = dbo.get("ttfb_cached_ms"), dbo.get("ttfb_uncached_ms")
+    mx = max(c or 0, u or 0, 1500)
+    bar = lambda lbl, v: (f'<div style="display:grid;grid-template-columns:42% 1fr 70px;gap:8px;align-items:center;margin:4px 0">'
+                          f'<span class="small">{e(lbl)}</span><div class="bar" style="margin:0"><div style="width:{(v / mx) * 100:.0f}%;background:#2c86cf"></div></div>'
+                          f'<b class="small" style="text-align:right">{v / 1000:.2f} s</b></div>') if v else ""
+    times = bar("Cached page", c) + bar("Uncached page (database + PHP)", u)
+    bl = rep.get("bloat") or {}
+    tables = "".join(bar_mb for bar_mb in (
+        f'<div style="display:grid;grid-template-columns:42% 1fr 70px;gap:8px;align-items:center;margin:3px 0"><span class="small mono">{e(t["name"])}</span>'
+        f'<div class="bar" style="margin:0"><div style="width:{(t["mb"] / max(x["mb"] for x in bl["top_tables"])) * 100:.0f}%;background:#2c86cf"></div></div>'
+        f'<b class="small" style="text-align:right">{t["mb"]} MB</b></div>' for t in (bl.get("top_tables") or [])[:8]))
+    icon = {"found": "<span class='bad'>⚠ Problem</span>", "warn": "<span class='mid'>! Watch</span>", "ok": "<span class='ok'>✓ OK</span>", "unknown": "<span class='mut'>? Not checked</span>"}
+    common = "".join(f"<tr><td style='width:120px' class='small'>{icon[x['status']]}</td><td><b class='small'>{e(x['title'])}</b>"
+                     f"<div class='small mut'>{e(x['why'])}</div></td><td class='small' style='width:34%'>{e(x.get('detail') or '')}</td></tr>"
+                     for x in rep.get("common") or [] if not (_NON_WP["v"] and x.get("detail") == "WordPress only"))
+    if not (rows or times or common):
+        return ""
+    return ('<div class="pb"></div><h2>Server, hosting and database</h2>'
+            f'<div class="grid g2"><div class="card"><b>Hosting facts</b><table style="margin-top:6px">{rows}</table></div>'
+            f'<div class="card"><b>How fast the server builds pages</b><p class="small mut" style="margin:4px 0 8px">A slow uncached page with a fast cached one points at the database or PHP. Target: under 0.8 s.</p>{times or "<p class=small>Not measured.</p>"}'
+            + (f'<b style="display:block;margin-top:12px">Largest database tables</b>{tables}' if tables else "") + '</div></div>'
+            + (f'<h3 style="margin-top:14px">Common database problems</h3><table><tr><th>Status</th><th>Problem</th><th>What we found</th></tr>{common}</table>' if common else ""))
+
+
 def health_report(scan: dict, site: dict | None, b: dict) -> str:
+    if scan.get("reachable") is False:
+        return _unreachable_report(scan, site, b)
+    meta = report_meta(scan, site)
+    _NON_WP["v"] = not meta["wordpress"]
     g = grading.summary(scan)
     host = urlparse(scan["url"]).hostname
     name = (site or {}).get("name") or host
     narrative = scan.get("narrative") or {}
     when = scan.get("started") or scan.get("created")
-    real = [f for f in scan["findings"] if f["severity"] != "info"]
+    real = [f for f in scan["findings"] if f["severity"] != "info" and not f.get("resolution")]
+    resolved = [f for f in scan["findings"] if f.get("resolution")]
     shots = (scan.get("render") or {}).get("screenshots") or {}
     m = scan.get("metrics") or {}
     cmp_html = ""
@@ -280,7 +474,10 @@ def health_report(scan: dict, site: dict | None, b: dict) -> str:
                     f'score <span class="{"delta-up" if d >= 0 else "delta-down"}">{"+" if d >= 0 else ""}{d}</span> '
                     f'(grade {e(c["previous_grade"])} → {e(g["grade"]["letter"])}), {len(c["resolved"])} issues resolved, {len(c["new"])} new.</div>')
 
+    na = {c for c in CAT_ORDER if g["checklist"][c]["total"] == 0 and g["categories"][c]["count"] == 0}
     cat_cards = "".join(
+        f'<div class="card cat" style="opacity:.75">{_badge("–", 44)}<div style="flex:1"><div style="display:flex;justify-content:space-between"><b>{e(CATEGORIES[c])}</b><b class="small mut">Not applicable</b></div>'
+        f'<div class="small mut" style="margin-top:4px">No checks of this kind apply to a {e(meta["platform"])} site.</div></div></div>' if c in na else
         f'<div class="card cat">{_badge(g["categories"][c]["grade"]["letter"], 44)}<div style="flex:1">'
         f'<div style="display:flex;justify-content:space-between"><b>{e(CATEGORIES[c])}</b><b>{g["categories"][c]["score"]}</b></div>'
         f'<div class="bar"><div style="width:{g["categories"][c]["score"]}%;background:{_gcol(g["categories"][c]["grade"]["letter"])}"></div></div>'
@@ -295,7 +492,7 @@ def health_report(scan: dict, site: dict | None, b: dict) -> str:
         f'<div class="cols"><div><div class="label">What it means for your business</div><p>{e(f["impact"])}</p></div>'
         f'<div><div class="label">What we would do</div><p>{e(f["action"])}</p></div></div>'
         f'<div class="small mut" style="margin-top:8px">{"Effort: " + e(f["effort"]) + " · " if f.get("effort") else ""}'
-        f'{e(DECISION_TEXT.get((f.get("decision") or {}).get("decision"), ""))}</div></div>' for f in top)
+        f'{e(_who(f))}</div></div>' for f in top)
 
     qw = "".join(f'<tr><td><span class="pri {q["priority"]}">{q["priority"]}</span></td><td><b>{e(q["title"])}</b>'
                  f'<div class="small">{e(q["action"])}</div></td><td class="small">{e(q["effort"] or "–")}</td>'
@@ -303,6 +500,8 @@ def health_report(scan: dict, site: dict | None, b: dict) -> str:
 
     by_cat = ""
     for c in CAT_ORDER:
+        if c in na:
+            continue
         fs = [f for f in real if f["category"] == c]
         gl = g["categories"][c]["grade"]["letter"]
         by_cat += (f'<div style="break-inside:avoid-page"><h2 style="display:flex;align-items:center;gap:10px">{_badge(gl, 30)} {e(CATEGORIES[c])}'
@@ -325,13 +524,17 @@ def health_report(scan: dict, site: dict | None, b: dict) -> str:
     method = ("an outside scan plus the site's own inventory through the iSigma Connector" if src.get("connector")
               else "an outside scan only: we did not log in or change anything")
     return (_head(f"Website health report · {name}")
-            + _brandbar(b, "Website Health Report", f"{e(host)}<br>{_date(when)}")
+            + _brandbar(b, "Website Health Report", f"{e(host)}<br>Report {meta['label']} · {_date(when)}")
+            + _meta_strip(meta)
             + f'<div class="band"><div><div class="label">Prepared for {e(name)}</div>'
               f'<h1 style="margin-top:6px">{e(narrative.get("headline") or "Website health report")}</h1>'
               f'<p>{e(narrative.get("summary") or "")}</p></div>'
               f'<div class="big-grade">{_badge(g["grade"]["letter"], 110)}<div style="margin-top:8px"><b style="font-size:16pt">{scan["score"]["overall"]}</b>'
               f'<span class="mut">/100</span></div><div class="small mut">{e(g["grade"]["label"])}</div></div></div>'
-            + cmp_html + kpis + _executive(real, g)
+            + cmp_html + kpis
+            + _toc(["Executive summary", "Grades by area", "The issues to fix first and quick wins", "Core Web Vitals and speed",
+                    "Parameter checklist", "All issues by area", f"{meta['platform']} checks", "Server, hosting and database", "Report history"])
+            + _executive(real, g)
             + f'<h2>Grades by area</h2><div class="grid g2">{cat_cards}'
               f'<div class="card"><b>How grades work</b><div class="small mut" style="margin-top:4px">A 90–100 excellent · B 80–89 good · '
               f'C 70–79 fair · D 60–69 poor · F below 60. Any critical issue caps the overall grade at F until it is fixed.</div></div></div>'
@@ -339,12 +542,20 @@ def health_report(scan: dict, site: dict | None, b: dict) -> str:
             + (f'<h2>The {len(top)} issues to fix first</h2>{top_html}' if top else "<h2>No issues found</h2>")
             + (f'<h2>Quick wins</h2><p class="small mut" style="margin-top:-4px">Biggest improvement for the least effort.</p>'
                f'<table><tr><th>Priority</th><th>Action</th><th>Effort</th><th>By</th></tr>{qw}</table>' if qw else "")
-            + '<div class="pb"></div><h2>Core Web Vitals and speed</h2>' + _cwv_block(g["cwv"])
-            + '<h2>Parameter checklist</h2><p class="small mut" style="margin-top:-4px">Each area is checked against concrete parameters. ✓ passed · ✕ failed · – not applicable · ? needs the Connector.</p>'
+            + '<div class="pb"></div><h2>Core Web Vitals and speed</h2>' + _speed_block(g.get("speed")) + _cwv_block(g["cwv"])
+            + '<h2>Parameter checklist</h2><p class="small mut" style="margin-top:-4px">Each area is checked against concrete parameters. ✓ passed · ✕ failed · – not applicable · ? not checked (the reason is given).</p>'
             + _checklist_block(g["checklist"])
             + '<div class="pb"></div><h2 style="font-size:18pt">All issues by area</h2>' + by_cat
+            + (('<h2>Resolved by the owner</h2><p class="small mut" style="margin-top:-4px">Marked as a false positive or an accepted risk: '
+                 'not counted in the grade, listed here for transparency.</p><table><tr><th>Issue</th><th>Decision</th></tr>'
+                 + "".join(f"<tr><td class='small'><b>{e(f['title'])}</b></td><td class='small'>{e(f['resolution'].get('label', ''))}"
+                           f"{': ' + e(f['resolution'].get('note')) if f['resolution'].get('note') else ''}</td></tr>" for f in resolved)
+                 + '</table>') if resolved else "")
+            + _platform_block(scan)
             + _components_block(scan.get("wp") or {})
+            + _server_db_block(scan)
             + _agent_work(site)
+            + _history_block(meta)
             + (f'<div class="cta" style="margin-top:22px"><h3>Want these fixed?</h3><p class="small" style="margin:6px 0 0">'
                f'{e(b["company"])} fixes the safe issues automatically, tests every change on your live pages, rolls back anything that breaks, '
                f'and sends you a monthly report like this one. Contact {e(b.get("contact_email") or b.get("website") or "us")}.</p></div>' if not site or not (site.get("connector") or {}).get("key") else "")

@@ -10,9 +10,17 @@
   const $$ = (s, el = document) => [...el.querySelectorAll(s)];
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const view = () => $("#view");
+  let CUR_FIX_SITE = null;
   let H = {}, SITES = [], META = {}, POLL = null, CHAT = { open: false, msgs: [], site: null, busy: false };
   let DOCK = { timer: null, seen: {}, active: [] };
+  // Admin mode (default, stored as "simple") shows grades, plain-language issues and one-click fixes; Developer mode adds the technical layer.
+  let ME = null; // the signed-in user: super admin (everything) or a company admin (own sites)
+  const SUPERU = () => !ME || ME.role === "super";
+  let MODE = localStorage.getItem("isigma_mode") === "dev" ? "dev" : "simple";
+  const DEV = () => MODE === "dev";
+  document.body.classList.toggle("dev", DEV());
   const LOGO = "/assets/logo.jpg";
+  const APP_VERSION = "2.2.0"; // keep in sync with backend/isigma/__init__.py
   const ICON = {
     home: '<path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z"/>',
     check: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
@@ -32,6 +40,13 @@
     pulse: '<path d="M3 12h4l3-8 4 16 3-8h4"/>',
     gear: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
     link: '<path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/>',
+    building: '<path d="M4 21V5a1 1 0 0 1 1-1h9a1 1 0 0 1 1 1v16M15 9h4a1 1 0 0 1 1 1v11M3 21h18M8 8h3M8 12h3M8 16h3"/>',
+    user: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
+    calendar: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/>',
+    mail: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/>',
+    code: '<path d="m8 8-4 4 4 4M16 8l4 4-4 4M14 5l-4 14"/>',
+    tick: '<path d="M20 6 9 17l-5-5"/>',
+    smile: '<circle cx="12" cy="12" r="9"/><path d="M8.5 14a4 4 0 0 0 7 0M9 9.5h.01M15 9.5h.01"/>',
   };
   const svg = (k, cls = "ic") => `<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${ICON[k] || ""}</svg>`;
 
@@ -130,9 +145,10 @@
       body: opts.body ? JSON.stringify(opts.body) : undefined,
     });
     if (r.status === 401 && !path.startsWith("/health")) { login(); throw new Error("Sign in required"); }
+    if (r.status === 402) { location.href = "/checkout"; throw new Error("Payment required"); }
     const data = await r.json().catch(() => ({}));
     if (r.status === 404 && data.detail === "Not Found")  // the page is newer than the running server process
-      throw new Error("The iSigma server running now is older than this page, so it does not know this feature yet. Restart it: in the terminal running iSigma press Ctrl+C, then run ./start.sh again (PowerShell: .\start.ps1), and reload this page.");
+      throw new Error("The iSigma server running now is older than this page, so it does not know this feature yet. Restart it: in the terminal running iSigma press Ctrl+C, then run ./start.sh again (PowerShell: .\\start.ps1), and reload this page.");
     if (!r.ok) throw new Error(data.detail || `Request failed (${r.status})`);
     return data;
   }
@@ -188,6 +204,23 @@
     setTimeout(() => box.remove(), 2200);
   }
 
+  // Responsive tables: every data table scrolls inside its own box (never the page), and on phones each row
+  // becomes a card with the column name in front of every value. Runs on everything rendered, including re-renders.
+  function fitTables(root) {
+    $$("table.t", root).forEach((t) => {
+      if (!t.parentElement.classList.contains("tscroll")) {
+        const w = document.createElement("div"); w.className = "tscroll";
+        t.parentElement.insertBefore(w, t); w.appendChild(t);
+      }
+      const heads = $$("thead th", t).map((th) => th.textContent.trim());
+      if (!heads.length) { t.classList.add("plain"); return; }
+      t.classList.add("cards-sm");
+      $$("tbody tr", t).forEach((tr) => [...tr.children].forEach((td, i) => { if (!td.hasAttribute("data-label")) td.setAttribute("data-label", heads[i] || ""); }));
+    });
+  }
+  new MutationObserver((ms) => { for (const m of ms) for (const n of m.addedNodes) if (n.nodeType === 1 && (n.matches("table.t") || n.querySelector("table.t"))) fitTables(n.matches("table.t") ? n.parentElement : n); })
+    .observe(document.body, { childList: true, subtree: true });
+
   // Ripple on every button press.
   document.addEventListener("pointerdown", (e) => {
     const b = e.target.closest(".btn"); if (!b || b.disabled) return;
@@ -222,6 +255,10 @@
     const siteId = cur[1] === "site" ? cur[2] : null;
     const items = [
       ["home", "Command center", "#/", "Overview of every site"],
+      ["grid", "All sites", "#/sites", "Search, filter and open any site"],
+      ["wrench", "Fix center (all sites)", "#/fixcenter", "Every fix waiting for approval"],
+      ["receipt", "Activity & receipts", "#/activity", "Every change on every site"],
+      ["shield", "Needs attention", "#/attention", "Incidents, disconnected or outdated sites"],
       ["check", "Run a free health check", "#/check", "Any website, nothing installed"],
       ["plus", "Add a site", "#/add", "Start caring for a new website"],
       ...SITES.map((x) => ["site", x.name, "#/site/" + x.id, x.url + (x.approvals ? ` · ${x.approvals} waiting` : "")]),
@@ -251,6 +288,264 @@
     };
     bg.addEventListener("mousedown", (e) => { if (e.target === bg) closeModal(bg); });
     draw(); inp.focus();
+  }
+
+  // ---------------------------------------------------------------- charts: one hue per chart, thin marks, hover tooltips
+  // Horizontal bars: rows = [{label, value, text, tip, flag}] (largest first). Value text sits right of the track.
+  function hbars(rows, opts = {}) {
+    if (!rows.length) return `<div class="empty small">${esc(opts.empty || "No data yet.")}</div>`;
+    const max = Math.max(...rows.map((r) => r.value), opts.max || 0) || 1;
+    return `<div class="hb">${rows.map((r) => `<div class="hb-row" data-tip="${esc(r.tip || r.label + ": " + r.text)}">
+      <span class="hb-l" title="${esc(r.label)}">${esc(r.label)}${r.flag ? " " + r.flag : ""}</span>
+      <span class="hb-t"><i style="width:${Math.max(1.5, (r.value / max) * 100)}%"></i></span><span class="hb-v">${esc(r.text)}</span></div>`).join("")}</div>`;
+  }
+  // Meter against a budget (e.g. autoloaded settings vs 800 KB): status colour + label, never colour alone.
+  function meter(value, budget, unit) {
+    const pct = Math.min(100, (value / (budget * 2)) * 100), over = value > budget;
+    return `<div class="meter" data-tip="${esc(`${value.toLocaleString()} ${unit} of a ${budget.toLocaleString()} ${unit} budget`)}"><div class="mt"><i class="${over ? "bad" : "ok"}" style="width:${pct}%"></i><b style="left:50%"></b></div>
+      <div class="row between tiny mut"><span>0</span><span>budget ${budget.toLocaleString()} ${unit}</span><span>${(budget * 2).toLocaleString()}+</span></div>
+      <div class="small" style="margin-top:4px">${over ? "⚠" : "✓"} <b>${value.toLocaleString()} ${unit}</b> · ${over ? "over budget" : "within budget"}</div></div>`;
+  }
+  // Line over time: points = [{t, v}], one series, y from 0, hover crosshair with tooltip.
+  function lineChart(points, fmt, label) {
+    if (points.length < 2) return `<div class="empty small">The trend appears after the next analysis${points.length ? ` (now ${esc(fmt(points[0].v))})` : ""}.</div>`;
+    const W = 600, Hh = 170, L = 46, R = 12, T = 12, B = 26;
+    const t0 = points[0].t, t1 = points[points.length - 1].t, vmax = Math.max(...points.map((p) => p.v)) * 1.15 || 1;
+    const x = (t) => L + ((t - t0) / (t1 - t0 || 1)) * (W - L - R), y = (v) => T + (1 - v / vmax) * (Hh - T - B);
+    const grid = [0, 0.5, 1].map((k) => `<line x1="${L}" x2="${W - R}" y1="${y(vmax * k)}" y2="${y(vmax * k)}" class="gl"/><text x="${L - 6}" y="${y(vmax * k) + 4}" class="ax" text-anchor="end">${esc(fmt(vmax * k))}</text>`).join("");
+    const path = points.map((p, i) => `${i ? "L" : "M"}${x(p.t).toFixed(1)},${y(p.v).toFixed(1)}`).join(" ");
+    const data = esc(JSON.stringify(points.map((p) => [x(p.t), y(p.v), date(p.t) + " " + time(p.t), fmt(p.v)])));
+    return `<div class="lc" data-pts="${data}" aria-label="${esc(label)}"><svg viewBox="0 0 ${W} ${Hh}" role="img">
+      ${grid}<path d="${path}" class="ln"/>${points.map((p) => `<circle cx="${x(p.t)}" cy="${y(p.v)}" r="4" class="pt"/>`).join("")}
+      <line class="xh" x1="0" x2="0" y1="${T}" y2="${Hh - B}" style="display:none"/>
+      <text x="${L}" y="${Hh - 6}" class="ax">${esc(date(t0))}</text><text x="${W - R}" y="${Hh - 6}" class="ax" text-anchor="end">${esc(date(t1))}</text></svg></div>`;
+  }
+  // one floating tooltip for every chart
+  (() => {
+    const tip = document.createElement("div"); tip.className = "ctip"; document.body.appendChild(tip);
+    const show = (html, e) => { tip.innerHTML = html; tip.style.display = "block"; const w = tip.offsetWidth;
+      tip.style.left = Math.min(innerWidth - w - 8, e.clientX + 14) + "px"; tip.style.top = e.clientY + 14 + "px"; };
+    document.addEventListener("mousemove", (e) => {
+      const t = e.target.closest && e.target.closest("[data-tip]");
+      const lc = e.target.closest && e.target.closest(".lc");
+      $$(".lc .xh").forEach((l) => { if (!lc || !lc.contains(l)) l.style.display = "none"; });
+      if (lc) {
+        const svgEl = $("svg", lc), r = svgEl.getBoundingClientRect(), pts = JSON.parse(lc.dataset.pts);
+        const vx = ((e.clientX - r.left) / r.width) * 600;
+        const p = pts.reduce((a, b) => (Math.abs(b[0] - vx) < Math.abs(a[0] - vx) ? b : a));
+        const xh = $(".xh", lc); xh.setAttribute("x1", p[0]); xh.setAttribute("x2", p[0]); xh.style.display = "";
+        return show(`<b>${esc(p[3])}</b><span>${esc(p[2])}</span>`, e);
+      }
+      if (t) return show(esc(t.dataset.tip), e);
+      tip.style.display = "none";
+    });
+  })();
+
+  // The database bloat report: charts + the common problems checklist (used in the Database tab and the reports).
+  const DBST = { found: ["bad", "⚠", "Problem found"], warn: ["warn", "!", "Worth a look"], ok: ["ok", "✓", "OK"], unknown: ["unk", "?", "Not checked yet"] };
+  function commonProblems(list, compact) {
+    const n = (k) => list.filter((c) => c.status === k).length;
+    return `<div class="row" style="gap:8px;margin:6px 0 12px">${["found", "warn", "ok", "unknown"].filter((k) => n(k)).map((k) => `<span class="dbs ${DBST[k][0]}">${DBST[k][1]} ${n(k)} ${DBST[k][2].toLowerCase()}</span>`).join("")}</div>
+      <div class="dbcommon ${compact ? "compact" : ""}">${list.map((c) => `<div class="dbc ${DBST[c.status][0]}"><span class="ic">${DBST[c.status][1]}</span>
+        <div><b>${esc(c.title)}</b><small>${esc(c.why)}</small></div><span class="dbd"><span class="dbs ${DBST[c.status][0]}">${DBST[c.status][2]}</span><span class="tiny mut">${esc(c.detail || "")}</span></span></div>`).join("")}</div>`;
+  }
+  function bloatReport(r) {
+    const b = r.bloat || {}, mbf = (x) => (x >= 1024 ? (x / 1024).toFixed(1) + " GB" : x >= 10 ? Math.round(x) + " MB" : (+x).toFixed(1) + " MB");
+    const OWNF = { leftover: '<span class="pill red">leftover</span>', inactive: '<span class="pill amber">inactive</span>' };
+    const has = b.top_tables && b.top_tables.length;
+    const hist = (r.history || []).filter((h) => h.size_mb != null);
+    return `<div class="card" style="margin-top:16px"><div class="row between"><div><h2>Database bloat report</h2>
+        <div class="mut small">Where the space goes, what the clutter is made of, and how it changes over time.</div></div>
+        ${b.total_mb != null ? `<span class="pill">${mbf(b.total_mb)} in total · ${mbf(b.overhead_mb || 0)} reclaimable</span>` : ""}</div>
+      ${has ? `<div class="grid g2" style="margin-top:16px">
+        <div><div class="label">Largest tables</div>${hbars(b.top_tables.map((t) => ({ label: t.name, value: t.mb, text: mbf(t.mb), flag: OWNF[t.status] || "",
+            tip: `${t.name}: ${mbf(t.mb)} · ${(t.rows || 0).toLocaleString()} rows · ${t.owner || "unknown owner"}${t.overhead_mb >= 1 ? " · " + mbf(t.overhead_mb) + " reclaimable" : ""}` }))
+            .concat(b.other_mb > 0 ? [{ label: "All other tables", value: b.other_mb, text: mbf(b.other_mb) }] : []))}</div>
+        <div><div class="label">Space by owner</div>${hbars((b.by_owner || []).map(([k, v]) => ({ label: k, value: v, text: mbf(v) })))}</div>
+        <div><div class="label">What the clutter is made of (rows)</div>${hbars((b.clutter || []).map(([k, v]) => ({ label: k, value: v, text: v.toLocaleString() })), { empty: "No clutter found. ✓" })}</div>
+        <div><div class="label">Settings loaded on every page (autoload)</div>${b.autoload_kb != null ? meter(b.autoload_kb, 800, "KB") : '<div class="empty small">Not measured.</div>'}
+          <div class="label" style="margin-top:18px">Database size over time</div>${lineChart(hist.map((h) => ({ t: h.t, v: h.size_mb })), mbf, "Database size over time")}</div>
+      </div>` : `<div class="notice" style="margin-top:12px">The charts appear after the first inside analysis (Connect WordPress, or add a read-only database connection, then press <b>Analyze now</b>).</div>`}
+      <h3 style="margin-top:20px">Common database problems on WordPress and PHP sites</h3>
+      ${commonProblems(r.common || [])}</div>`;
+  }
+
+  // ---------------------------------------------------------------- site switcher (searchable, for any number of sites)
+  function bindSwitcher(id, tab) {
+    const btn = $("#swBtn"), pop = $("#swPop"), q = $("#swQ"), list = $("#swList");
+    if (!btn) return;
+    let sel = 0, hits = [];
+    const draw = () => {
+      const t = q.value.trim().toLowerCase();
+      const rec = recent();
+      hits = [...SITES].filter((x) => !t || (x.name + " " + x.url).toLowerCase().includes(t))
+        .sort((a, b) => (t ? 0 : ((rec.indexOf(a.id) + 1 || 99) - (rec.indexOf(b.id) + 1 || 99))) || a.name.localeCompare(b.name)).slice(0, 50);
+      sel = Math.min(sel, Math.max(0, hits.length - 1));
+      list.innerHTML = hits.map((x, n) => `<a href="#/site/${x.id}/${tab}" class="${x.id === id ? "cur" : ""} ${n === sel ? "on" : ""}"><span class="grade g-${gradeOf(x.last_score)} sm">${gradeOf(x.last_score)}</span>
+        <span class="t"><b>${esc(x.name)}</b><small>${esc(x.url.replace(/^https?:\/\//, ""))}</small></span>${x.approvals ? `<span class="count">${x.approvals}</span>` : ""}${x.id === id ? '<span class="here">current</span>' : ""}</a>`).join("")
+        || '<div class="empty small">No site matches.</div>';
+    };
+    const close = (ev) => { if (ev && pop.contains(ev.target)) return; pop.classList.remove("open"); btn.setAttribute("aria-expanded", "false"); document.removeEventListener("click", close); };
+    btn.onclick = (e) => {
+      e.stopPropagation();
+      if (pop.classList.contains("open")) return close();
+      pop.classList.add("open"); btn.setAttribute("aria-expanded", "true"); q.value = ""; sel = 0; draw(); q.focus();
+      setTimeout(() => document.addEventListener("click", close), 0);
+    };
+    q.oninput = () => { sel = 0; draw(); };
+    q.onkeydown = (e) => {
+      if (e.key === "ArrowDown") { sel = Math.min(hits.length - 1, sel + 1); draw(); e.preventDefault(); }
+      if (e.key === "ArrowUp") { sel = Math.max(0, sel - 1); draw(); e.preventDefault(); }
+      if (e.key === "Enter" && hits[sel]) location.hash = `#/site/${hits[sel].id}/${tab}`;
+      if (e.key === "Escape") { close(); e.stopPropagation(); }
+    };
+  }
+
+  // ---------------------------------------------------------------- fleet pages (work across every site)
+  const siteStatus = (x) => [
+    x.running ? `<span class="pill blue"><span class="spin"></span> ${x.running} running</span>` : x.approvals ? pill("amber", x.approvals + " to approve") : "",
+    !usesConnector(x) ? pill("", "Checked by link") : !x.connector.connected ? pill("", "Not connected") : pluginOutdated(x.connector) ? pill("amber", "Connector update") : "",
+    x.incidents_open ? pill("red", x.incidents_open + " incident" + (x.incidents_open > 1 ? "s" : "")) : "",
+  ].filter(Boolean).join(" ") || pill("green", "Nothing pending");
+
+  function viewSites() {
+    const FILTERS = [["all", "All", () => true], ["approve", "Needs approval", (x) => x.approvals], ["running", "Fix running", (x) => x.running],
+      ["low", "Grade D or F", (x) => x.last_score != null && x.last_score < 70], ["incident", "Incidents", (x) => x.incidents_open],
+      ["disconnected", "Not connected", (x) => !x.connector.connected], ["update", "Connector update", (x) => pluginOutdated(x.connector)]];
+    const SORTS = { attention: ["Needs attention first", (a, b) => (b.approvals || 0) + (b.incidents_open || 0) * 5 - (a.approvals || 0) - (a.incidents_open || 0) * 5 || (a.last_score ?? 101) - (b.last_score ?? 101)],
+      health: ["Lowest health first", (a, b) => (a.last_score ?? 101) - (b.last_score ?? 101)], name: ["Name A–Z", (a, b) => a.name.localeCompare(b.name)],
+      checked: ["Checked longest ago", (a, b) => (a.last_scan || 0) - (b.last_scan || 0)] };
+    const st = viewSites.st || (viewSites.st = { q: "", f: "all", sort: "attention", page: 0 });
+    const PER = 25;
+    view().innerHTML = `<div class="topbar"><div><div class="eyebrow">Fleet</div><h1>All sites</h1><div class="purpose">Every website under care. Search, filter and open any site.</div></div>
+        <a class="btn primary" href="#/add">+ Add a site</a></div>
+      <div class="card" style="padding:0;overflow:hidden">
+        <div class="fleet-tools"><div class="fsearch">${svg("search", "")}<input type="text" id="fq" placeholder="Search by name or address…" value="${esc(st.q)}"></div>
+          <div class="chips" id="fchips">${FILTERS.map(([k, l, fn]) => `<button class="${st.f === k ? "on" : ""}" data-f="${k}">${l} <span>${SITES.filter(fn).length}</span></button>`).join("")}</div>
+          <select id="fsort">${Object.entries(SORTS).map(([k, [l]]) => `<option value="${k}" ${st.sort === k ? "selected" : ""}>${l}</option>`).join("")}</select></div>
+        <div style="overflow-x:auto"><table class="t fleet"><thead><tr><th>Site</th><th>Health</th><th>Status</th><th>Fixed (30 d)</th><th>Checked</th><th></th></tr></thead><tbody id="frows"></tbody></table></div>
+        <div class="row between fleet-foot"><span class="small mut" id="fcount"></span><div class="row" id="fpages"></div></div></div>`;
+    const draw = () => {
+      const t = st.q.trim().toLowerCase();
+      const fn = (FILTERS.find((x) => x[0] === st.f) || FILTERS[0])[2];
+      const rows = SITES.filter((x) => fn(x) && (!t || (x.name + " " + x.url).toLowerCase().includes(t))).sort(SORTS[st.sort][1]);
+      const pages = Math.max(1, Math.ceil(rows.length / PER));
+      st.page = Math.min(st.page, pages - 1);
+      $("#frows").innerHTML = rows.slice(st.page * PER, st.page * PER + PER).map((x) => `<tr class="click" data-go="#/site/${x.id}">
+        <td><span class="site"><span class="grade g-${gradeOf(x.last_score)}">${gradeOf(x.last_score)}</span><span><b>${esc(x.name)}</b><span>${esc(x.url)}</span></span></span></td>
+        <td><div class="row" style="gap:8px;flex-wrap:nowrap"><b>${x.last_score ?? "–"}</b><div class="mini-bar"><div class="b-${scoreCls(x.last_score || 0)}" style="width:${x.last_score || 0}%"></div></div></div></td>
+        <td>${siteStatus(x)}</td>
+        <td>${x.fixed_30d ? `<b>${x.fixed_30d}</b> <span class="mut small">verified</span>` : '<span class="mut small">–</span>'}</td>
+        <td class="mut small">${ago(x.last_scan)}</td>
+        <td style="text-align:right;white-space:nowrap">${x.approvals ? `<a class="btn sm primary" href="#/site/${x.id}/approvals">Review ${x.approvals}</a>` : `<a class="btn sm" href="#/site/${x.id}">Open</a>`}</td></tr>`).join("")
+        || `<tr><td colspan="6"><div class="empty">${SITES.length ? "No site matches this search or filter." : 'No sites yet. <a href="#/add">Add your first site →</a>'}</div></td></tr>`;
+      $("#fcount").textContent = `${rows.length} of ${SITES.length} site${SITES.length === 1 ? "" : "s"}`;
+      $("#fpages").innerHTML = pages > 1 ? Array.from({ length: pages }, (_, i) => `<button class="btn sm ${i === st.page ? "primary" : ""}" data-p="${i}">${i + 1}</button>`).join("") : "";
+      $$("[data-p]").forEach((b) => (b.onclick = () => { st.page = +b.dataset.p; draw(); }));
+      $$("tr.click").forEach((tr) => (tr.onclick = (e) => { if (!e.target.closest("a")) location.hash = tr.dataset.go; }));
+    };
+    $("#fq").oninput = (e) => { st.q = e.target.value; st.page = 0; draw(); };
+    $("#fsort").onchange = (e) => { st.sort = e.target.value; draw(); };
+    $$("#fchips button").forEach((b) => (b.onclick = () => { st.f = b.dataset.f; st.page = 0; $$("#fchips button").forEach((x) => x.classList.toggle("on", x === b)); draw(); }));
+    draw();
+    $("#fq").focus();
+  }
+
+  // One approval queue for every site, grouped by site.
+  async function viewFleetFix() {
+    const r = await api("/fixes?status=awaiting_approval&limit=1000");
+    const by = {};
+    r.fixes.forEach((f) => (by[f.site_id] = by[f.site_id] || []).push(f));
+    const groups = Object.entries(by).sort((a, b) => b[1].length - a[1].length);
+    view().innerHTML = `<div class="topbar"><div><div class="eyebrow">Fleet</div><h1>Fix center</h1><div class="purpose">Every fix waiting for your approval, on every site. Approving checks that site's WordPress connection live first.</div></div>
+        <span class="pill ${r.fixes.length ? "amber" : "green"}">${r.fixes.length ? `${r.fixes.length} waiting on ${groups.length} site${groups.length > 1 ? "s" : ""}` : "Nothing waiting"}</span></div>
+      ${groups.length ? groups.map(([sid, list]) => { const x = SITES.find((y) => y.id === sid) || { name: list[0].site_name, connector: {} };
+        return `<div class="card fgroup"><div class="row between"><div class="row"><span class="grade g-${gradeOf(x.last_score)}">${gradeOf(x.last_score)}</span><div><h2>${esc(x.name)}</h2>
+            <div class="small mut">${list.length} waiting · ${x.connector.connected ? "connected" : '<span class="c-mid">not connected: fixes cannot run</span>'}</div></div></div>
+            <div class="row"><a class="btn sm" href="#/site/${sid}/approvals">Open Fix center</a><button class="btn sm primary" data-all="${sid}">Approve all ${list.length}</button></div></div>
+          ${list.map((f) => `<div class="fx-row"><span></span><span class="pri ${f.tier === "L2" ? "P2" : "P3"}">${f.tier || ""}</span>
+            <div class="fx-main"><b>${esc(f.change || f.title)}</b><div class="small mut">${esc(f.title)} · waiting ${ago(f.created)}</div></div>
+            <div class="row fx-acts"><a class="btn sm ghost" href="#/fix/${f.id}">Details</a><button class="btn sm" data-dec="${f.id}">Decline</button><button class="btn sm primary" data-one="${f.id}" data-site="${sid}">Approve</button></div></div>`).join("")}</div>`; }).join("")
+        : `<div class="card"><div class="empty"><div class="m-icon ok" style="margin:0 auto 12px">✓</div><b>Nothing is waiting for approval.</b><br>When the agent proposes a fix on any site, it appears here.</div></div>`}`;
+    $$("[data-one]").forEach((b) => (b.onclick = () => { const f = r.fixes.find((x) => x.id === b.dataset.one);
+      approveFlow(b.dataset.site, { title: "Approve this fix?", items: [{ change: f.change || f.title }], run: async () => [(await api(`/fixes/${f.id}/approve`, { body: {} })).id] }); }));
+    $$("[data-all]").forEach((b) => (b.onclick = () => { const list = by[b.dataset.all];
+      approveFlow(b.dataset.all, { title: `Approve all ${list.length} fixes on this site?`, items: list.map((f) => ({ change: f.change || f.title })), ok: `Approve ${list.length} and fix`,
+        run: async () => { const x = await api(`/sites/${b.dataset.all}/approvals/approve-all`, { body: {} }); return x.approved ? list.map((f) => f.id) : []; } }); }));
+    $$("[data-dec]").forEach((b) => (b.onclick = async () => {
+      if (!(await confirmBox("Decline this fix?", "The agent will not apply it. You can approve it again later from the site's Fix center.", "Decline"))) return;
+      act(b, async () => { await api(`/fixes/${b.dataset.dec}/reject`, { body: {} }); toast("Declined"); viewFleetFix(); }); }));
+  }
+
+  // Every change on every site, newest first, with filters.
+  async function viewActivity() {
+    const r = await api("/fixes?limit=500");
+    const st = viewActivity.st || (viewActivity.st = { f: "all", q: "" });
+    const F = [["all", "All"], ["verified", "Verified"], ["rolled_back", "Rolled back"], ["failed", "Failed"], ["running,queued", "Running"], ["awaiting_approval", "Waiting"], ["undone", "Undone"]];
+    view().innerHTML = `<div class="topbar"><div><div class="eyebrow">Fleet</div><h1>Activity & receipts</h1><div class="purpose">Every change the agent made or proposed, on every site, with its receipt and undo.</div></div></div>
+      <div class="card" style="padding:0;overflow:hidden"><div class="fleet-tools"><div class="fsearch">${svg("search", "")}<input type="text" id="aq" placeholder="Search changes or sites…" value="${esc(st.q)}"></div>
+        <div class="chips" id="achips">${F.map(([k, l]) => `<button class="${st.f === k ? "on" : ""}" data-f="${k}">${l}</button>`).join("")}</div></div>
+        <div style="overflow-x:auto"><table class="t"><thead><tr><th>When</th><th>Site</th><th>Change</th><th>Result</th><th>Receipt</th></tr></thead><tbody id="arows"></tbody></table></div></div>`;
+    const draw = () => {
+      const t = st.q.trim().toLowerCase(), want = st.f === "all" ? null : st.f.split(",");
+      const rows = r.fixes.filter((f) => (!want || want.includes(f.status)) && (!t || ((f.change || "") + " " + (f.title || "") + " " + (f.site_name || "")).toLowerCase().includes(t))).slice(0, 200);
+      $("#arows").innerHTML = rows.map((f) => `<tr><td class="small">${date(f.created)} ${time(f.created)}</td><td><a href="#/site/${f.site_id}">${esc(f.site_name || "")}</a></td>
+        <td>${esc(f.change || f.title)}</td><td>${statusPill(f.status)}</td><td><a href="#/fix/${f.id}">${esc(f.receipt_no || "Open")}</a></td></tr>`).join("")
+        || '<tr><td colspan="5"><div class="empty">Nothing matches.</div></td></tr>';
+    };
+    $("#aq").oninput = (e) => { st.q = e.target.value; draw(); };
+    $$("#achips button").forEach((b) => (b.onclick = () => { st.f = b.dataset.f; $$("#achips button").forEach((x) => x.classList.toggle("on", x === b)); draw(); }));
+    draw();
+  }
+
+  // Sites with a problem the owner must handle: incidents, not connected, Connector outdated, very low grade.
+  function viewAttention() {
+    const rows = [];
+    SITES.forEach((x) => {
+      if (x.incidents_open) rows.push([0, x, "red", `${x.incidents_open} open incident${x.incidents_open > 1 ? "s" : ""}`, "A key page failed. See what happened and what the agent did.", `#/site/${x.id}/monitor`, "Open monitoring"]);
+      if (usesConnector(x) && x.check_mode !== "link" && !x.connector.connected) rows.push([1, x, "amber", "Not connected", "The agent can only look from outside. Connect WordPress to let it fix things.", `#/site/${x.id}/connect`, "Connect"]);
+      else if (pluginOutdated(x.connector)) rows.push([2, x, "amber", `Connector ${x.connector.plugin_version} is outdated`, `Upload ${H.latest_plugin} for native fixes and the newest security checks.`, `#/site/${x.id}/connect`, "Update"]);
+      if (x.last_score != null && x.last_score < 60) rows.push([3, x, "red", `Health ${x.last_score} (grade F)`, "Start with the Fix center: safe fixes raise the score fastest.", `#/site/${x.id}/approvals`, "Fix center"]);
+      if (!x.last_scan) rows.push([4, x, "", "Never checked", "Run the first health check.", `#/site/${x.id}`, "Open"]);
+    });
+    rows.sort((a, b) => a[0] - b[0]);
+    view().innerHTML = `<div class="topbar"><div><div class="eyebrow">Fleet</div><h1>Needs attention</h1><div class="purpose">Problems on any site that the agent cannot solve alone, most urgent first.</div></div></div>
+      <div class="card">${rows.length ? rows.map(([, x, c, t, d, href, cta]) => `<div class="att"><span class="grade g-${gradeOf(x.last_score)}">${gradeOf(x.last_score)}</span>
+          <div class="fx-main"><div class="row" style="gap:8px"><b>${esc(x.name)}</b>${pill(c, t)}</div><div class="small mut">${esc(d)}</div></div><a class="btn sm ${c === "red" ? "primary" : ""}" href="${href}">${cta}</a></div>`).join("")
+        : '<div class="empty"><div class="m-icon ok" style="margin:0 auto 12px">✓</div><b>Every site is connected, up to date and healthy enough.</b></div>'}</div>`;
+  }
+
+  // ---------------------------------------------------------------- what's new in this version
+  const RELEASE = {
+    "2.2.0": [
+      ["home", "A landing page for iSigma", "The website at / shows the platform with a 3D globe, a live free health check, the features, how it works and pricing. The dashboard moved to /app."],
+      ["user", "Sign-in for the super admin and for companies", "Companies register on the website, choose a plan and pay. They then get their own dashboard that starts empty and only shows their own websites."],
+      ["building", "Companies page", "See every company that registered: plan, payment, websites, health checks, fixes and their activity. Confirm bank transfers, suspend or add companies."],
+      ["file", "Payments", "Razorpay (UPI, cards, net banking), Stripe (cards) or bank transfer, with a test mode for trying it locally."],
+    ],
+    "2.1.0": [
+      ["smile", "Admin and Developer mode", "Admin (the default) shows grades and every problem in plain words, with “Fix it for me”. Developer adds fix steps, evidence, risk tiers and the technical sections. Switch at the top of the page."],
+      ["calendar", "Scheduled email reports", "Each site can email its PDF health report daily, weekly or monthly at the time you choose, to as many addresses as you like. Failed emails are retried."],
+      ["mail", "Email set up in the dashboard", "Connect Gmail, Outlook, Zoho, Brevo, SendGrid or your host's mail server, and send a test email. No .env editing needed."],
+      ["bolt", "Speed grade like GTmetrix", "Speed grade = 70% Performance (Lighthouse scoring of the phone test) + 30% Structure (speed best practices), with Web Vitals, fully loaded time, page size and requests."],
+    ],
+    "2.0.0": [
+      ["grid", "Built for any number of sites", "The left sidebar is the same everywhere: Command center, All sites (search, filters, sorting, pages), one Fix center and one Activity log for every site, and Needs attention. Inside a site, its own section menu sits next to the content, and the site switcher searches all your sites."],
+      ["plug", "Approve with a live connection check", "Approving first checks WordPress live: connected, fixes allowed, and where the change will be written."],
+      ["wrench", "Fixes inside WordPress", "Design fixes go into the Elementor element or Additional CSS, scoped to one element, with live progress and a result screen."],
+      ["shield", "Stronger security (Connector 1.5)", "Firewall runs before other plugins and checks JSON and cookies; deeper malware scan (wp-config, .htaccess, Elementor and ACF data, hidden admins, cron); signed method and query; optional IP allowlist."],
+      ["file", "Better reports", "Executive summary, who-fixes-what and the agent's recent work, with the iSigma logo."],
+    ],
+  };
+  function whatsNew(force) {
+    const v = H.version, items = RELEASE[v];
+    if (!SUPERU()) return; // company admins start fresh: no release notes about the platform
+    if (!items || (!force && localStorage.getItem("isigma_seen") === v)) return;
+    localStorage.setItem("isigma_seen", v);
+    modal({ title: `What's new in iSigma ${v}`, icon: "✦", kind: "ok",
+      html: `<div class="wn">${items.map(([ic, t, d]) => `<div>${svg(ic)}<span><b>${esc(t)}</b><small>${esc(d)}</small></span></div>`).join("")}</div>
+        <p class="small mut" style="margin-top:14px">Update the Connector on each site to ${esc(H.latest_plugin)} (Connect WordPress → Download zip) to get every feature.</p>`,
+      actions: [["Got it", "primary", true]] });
   }
 
   // ---------------------------------------------------------------- approve: live connection check, then fix
@@ -351,46 +646,103 @@
 
   // ---------------------------------------------------------------- shell
   function login() {
-    view().innerHTML = `<div class="card" style="max-width:420px;margin:80px auto"><h2>Sign in</h2>
-      <p class="mut">This iSigma server is protected. Enter the admin token (ISIGMA_ADMIN_TOKEN).</p>
-      <form id="lf" class="stack"><input type="password" id="tk" placeholder="Admin token" autofocus><button class="btn primary">Sign in</button></form></div>`;
-    $("#lf").onsubmit = (e) => { e.preventDefault(); localStorage.setItem("isigma_token", $("#tk").value.trim()); route(); };
+    localStorage.removeItem("isigma_token");
+    location.href = "/login?next=" + encodeURIComponent("/app" + (location.hash || ""));
   }
+
+
+  // Platform: what a site is built with. Sites added before 2.0 have none ("auto") and keep the WordPress behaviour.
+  const PLAT_ICON = { wordpress: "W", javascript: "JS", php: "PHP", cms: "CMS", hosted: "☁", static: "</>", other: "?" };
+  const platOf = (x) => (x && x.platform && x.platform !== "auto" ? x.platform : null);
+  const usesConnector = (x) => !platOf(x) || platOf(x) === "wordpress"; // only WordPress sites can install the Connector
+  function platformPicker(cur, detected) {
+    const P = META.platforms || {};
+    return `<div class="plats">${Object.entries(P).map(([k, v]) => `<label class="opt plat ${k === cur ? "on" : ""}"><input type="radio" name="platform" value="${k}" ${k === cur ? "checked" : ""}>
+      <span class="pi">${esc(PLAT_ICON[k] || "?")}</span><b>${esc(v.label)}${detected === k ? ' <span class="pill green">detected</span>' : ""}</b><span class="mut small">${esc(v.examples)}</span></label>`).join("")}</div>`;
+  }
+
+  // Recently opened sites (the sidebar shows these, never the whole list: it must work for 3 sites or 300).
+  const recent = () => { try { return JSON.parse(localStorage.getItem("isigma_recent") || "[]"); } catch (e) { return []; } };
+  const touchRecent = (id) => localStorage.setItem("isigma_recent", JSON.stringify([id, ...recent().filter((x) => x !== id)].slice(0, 8)));
+  const dotCol = (sc) => (sc == null ? "#64748b" : sc >= 80 ? "#22c55e" : sc >= 60 ? "#f59e0b" : "#ef4444");
 
   function renderSide(r) {
     const [, page, id] = r;
-    const dot = (sc) => (sc == null ? "#64748b" : sc >= 80 ? "#22c55e" : sc >= 60 ? "#f59e0b" : "#ef4444");
-    const siteNav = (s) => `<a class="${page === "site" && id === s.id ? "on" : ""}" href="#/site/${s.id}" title="${esc(s.url)}">
-        <span class="site-dot" style="background:${dot(s.last_score)}"></span><span class="t">${esc(s.name)}</span>
-        ${s.running ? '<span class="spin" title="A fix is running"></span>' : s.approvals ? `<span class="count">${s.approvals}</span>` : ""}</a>`;
+    const sum = (k) => SITES.reduce((a, x) => a + (x[k] || 0), 0);
+    const notConnected = SITES.filter((x) => !x.connector.connected).length;
+    const openSite = page === "site" ? id : page === "fix" ? CUR_FIX_SITE : null;
+    const rec = recent().map((x) => SITES.find((y) => y.id === x)).filter(Boolean);
+    const quick = (rec.length ? rec : [...SITES].sort((a, b) => (b.approvals || 0) - (a.approvals || 0))).slice(0, 5);
+    const item = (href, on, ic, label, extra = "") => `<a class="${on ? "on" : ""}" href="${href}">${svg(ic)}<span class="t">${label}</span>${extra}</a>`;
     $("#side").innerHTML = `
-      <a class="brand" href="#/"><span class="brand-logo"><img src="${LOGO}" alt="iSigma logo"></span><span>iSigma<small>Super admin</small></span></a>
+      <a class="brand" href="#/"><span class="brand-logo"><img src="${LOGO}" alt="iSigma logo"></span><span>iSigma<small>${SUPERU() ? "Super admin" : esc((ME.company || {}).name || "Admin")}</small></span></a>
       <nav class="nav">
-        <a class="${!page ? "on" : ""}" href="#/">${svg("home")}<span class="t">Command center</span></a>
-        <a class="${page === "check" ? "on" : ""}" href="#/check">${svg("check")}<span class="t">Free health check</span></a>
-        <a class="${page === "add" ? "on" : ""}" href="#/add">${svg("plus")}<span class="t">Add a site</span></a>
-        <div class="nav-label">Sites (${SITES.length})</div>
-        ${SITES.map(siteNav).join("") || '<span class="small" style="padding:0 12px;color:#6582ad">No sites yet</span>'}
+        <div class="nav-label">Fleet</div>
+        ${item("#/", !page, "home", "Command center")}
+        ${item("#/sites", page === "sites", "grid", "All sites", `<span class="num">${SITES.length}</span>`)}
+        ${item("#/fixcenter", page === "fixcenter", "wrench", "Fix center", sum("approvals") ? `<span class="count">${sum("approvals")}</span>` : sum("running") ? '<span class="spin"></span>' : "")}
+        ${item("#/schedules", page === "schedules", "calendar", "Scheduled reports")}
+        ${SUPERU() && ME && ME.login ? item("#/companies", page === "companies" || page === "company", "building", "Companies") : ""}
+        ${item("#/activity", page === "activity", "receipt", "Activity & receipts")}
+        ${item("#/attention", page === "attention", "shield", "Needs attention", (sum("incidents_open") + notConnected) ? `<span class="count red">${sum("incidents_open") + notConnected}</span>` : "")}
+        <div class="nav-label">Tools</div>
+        ${item("#/check", page === "check", "check", "Free health check")}
+        ${item("#/add", page === "add", "plus", "Add a site")}
+        <div class="nav-label">${rec.length ? "Recent sites" : "Sites"}</div>
+        ${quick.map((x) => `<a class="${openSite === x.id ? "on" : ""}" href="#/site/${x.id}" title="${esc(x.url)}"><span class="site-dot" style="background:${dotCol(x.last_score)}"></span><span class="t">${esc(x.name)}</span>${x.running ? '<span class="spin"></span>' : x.approvals ? `<span class="count">${x.approvals}</span>` : ""}</a>`).join("")
+          || '<span class="small" style="padding:0 12px;color:#6582ad">No sites yet</span>'}
+        ${SITES.length > quick.length ? `<a href="#/sites" class="more">${svg("search")}<span class="t">Find a site… (${SITES.length})</span></a>` : ""}
       </nav>
       <div class="side-foot">
         <div><span class="dot ${H.ai?.enabled ? "g" : "a"}"></span>Agent: ${H.ai?.enabled ? "Claude · " + esc(H.ai.model) : "built-in rule engine"}</div>
         <div><span class="dot ${H.browser_checks ? "g" : "gr"}"></span>Real-browser checks ${H.browser_checks ? "on" : "off"}</div>
         <div><span class="dot ${H.vulnerability_feeds?.length ? "g" : "gr"}"></span>Vulnerability feed: ${H.vulnerability_feeds?.length ? esc(H.vulnerability_feeds.join(", ")) : "not set"}</div>
         <div class="tiny" style="color:#5f7aa3"><kbd class="dk">Ctrl</kbd><kbd class="dk">K</kbd> search anything</div>
-        <div class="tiny" style="color:#5f7aa3">iSigma v${esc(H.version || "")} · Connector ${esc(H.latest_plugin || "")}</div>
+        <a class="tiny ver" href="#" id="whatsnew">iSigma v${esc(H.version || "")} · Connector ${esc(H.latest_plugin || "")} · What's new</a>
       </div>`;
+    $("#whatsnew").onclick = (e) => { e.preventDefault(); whatsNew(true); };
+    $("#side").classList.remove("open");
   }
 
   function renderAppbar(r) {
     const [, page, id, tab] = r;
     const site = page === "site" ? SITES.find((x) => x.id === id) : null;
-    const crumb = !page ? "Command center" : page === "check" ? "Free health check" : page === "add" ? "Add a site" : page === "fix" ? "Fix receipt"
-      : site ? `${esc(site.name)}</b> <span>/</span> <b>${esc((TAB_LIST.find((t) => t[0] === (tab || "overview")) || ["", "Overview"])[1])}` : "Site";
-    $("#appbar").innerHTML = `<div class="crumbs"><span>iSigma</span><span>/</span><b>${crumb}</b></div>
+    const PAGES = { sites: "All sites", fixcenter: "Fix center (all sites)", activity: "Activity & receipts", attention: "Needs attention", schedules: "Scheduled reports", companies: "Companies", company: "Company" };
+    const crumb = !page ? "Command center" : PAGES[page] ? PAGES[page] : page === "check" ? "Free health check" : page === "add" ? "Add a site" : page === "fix" ? "Fix receipt"
+      : site ? `<a href="#/site/${site.id}">${esc(site.name)}</a></b> <span>/</span> <b>${esc((TAB_LIST.find((t) => t[0] === (tab || "overview")) || ["", "Overview"])[1])}` : "Site";
+    $("#appbar").innerHTML = `<button class="menu-btn" id="menuBtn" aria-label="Menu">☰</button><div class="crumbs"><span>iSigma</span><span>/</span><b>${crumb}</b></div>
       <button class="search-btn" id="gsearch" aria-label="Search">${svg("search", "")}<span>Search or jump to…</span><kbd>Ctrl K</kbd></button>
+      <div class="mode" role="group" aria-label="View mode">
+        <button data-mode="simple" class="${DEV() ? "" : "on"}" title="Admin: grades, plain-language results and one-click fixes">${svg("smile")}<span>Admin</span></button>
+        <button data-mode="dev" class="${DEV() ? "on" : ""}" title="Developer: every technical detail, fix steps and raw evidence">${svg("code")}<span>Developer</span></button></div>
       <span class="live" id="livepill" title="Fixes running right now"><span class="pulse"></span><span id="livetxt">Agent idle</span></span>
-      <a class="btn sm primary" href="#/check">Run a free check</a>`;
+      <a class="btn sm primary" href="#/check">Run a free check</a>
+      ${ME && ME.login ? `<div class="um"><button class="um-btn" id="umBtn" aria-label="Account">${esc((ME.name || ME.email || "?").trim()[0].toUpperCase())}</button>
+        <div class="um-pop" id="umPop"><div class="um-head"><b>${esc(ME.name || "")}</b><span class="small mut">${esc(ME.email || "")}</span>
+          <span>${SUPERU() ? pill("violet", "Super admin") : pill("blue", "Admin · " + ((ME.company || {}).name || ""))}</span>
+          ${ME.company ? `<span class="small mut">${esc(ME.company.plan_name || "")} plan · ${ME.company.paid ? "paid until " + new Date(ME.company.paid_until * 1000).toLocaleDateString() : "payment due"}</span>` : ""}</div>
+          <button data-um="pw">${svg("gear")} Change password</button>${ME.company ? `<a href="/checkout">${svg("file")} Plan & billing</a>` : ""}<a href="/" target="_blank">${svg("link")} Website</a>
+          <button data-um="out">${svg("plug")} Sign out</button></div></div>` : ""}`;
     $("#gsearch").onclick = palette;
+    $$("[data-mode]").forEach((b) => (b.onclick = () => setMode(b.dataset.mode)));
+    if ($("#umBtn")) {
+      $("#umBtn").onclick = (e) => { e.stopPropagation(); $("#umPop").classList.toggle("open");
+        setTimeout(() => document.addEventListener("click", function off(ev) { if (!$("#umPop") || !$("#umPop").contains(ev.target)) { $("#umPop") && $("#umPop").classList.remove("open"); document.removeEventListener("click", off); } }), 0); };
+      $("[data-um=out]").onclick = async () => { await api("/auth/logout", { body: {} }).catch(() => {}); localStorage.removeItem("isigma_token"); location.href = "/login"; };
+      $("[data-um=pw]").onclick = () => changePassword();
+    }
+    if (ME && ME.default_password && !$("#defpw")) document.body.insertAdjacentHTML("afterbegin",
+      `<div id="defpw" class="oldsrv"><b>Change the super admin password.</b> You are signed in with the starting password, which anyone who reads the setup notes knows. <a href="#" id="defpwgo">Change it now</a></div>`);
+    if ($("#defpwgo")) $("#defpwgo").onclick = (e) => { e.preventDefault(); changePassword(); };
+    $("#menuBtn").onclick = (e) => {
+      e.stopPropagation();
+      const side = $("#side");
+      side.classList.toggle("open");
+      // tap anywhere outside the drawer closes it
+      if (side.classList.contains("open")) setTimeout(() => document.addEventListener("click", function off(ev) {
+        if (!side.contains(ev.target)) { side.classList.remove("open"); document.removeEventListener("click", off); }
+      }), 0);
+    };
     $("#livepill").onclick = () => { const a = DOCK.active[0]; if (a) location.hash = "#/fix/" + a.id; };
     renderLive();
   }
@@ -439,17 +791,27 @@
     if (changed && LAST_PAGE !== null) view().innerHTML = SKELETON;
     LAST_PAGE = pageKey;
     try {
-      if (!H.version) { H = await api("/health"); META = await api("/meta").catch(() => ({})); }
+      if (!H.version) {
+        H = await api("/health"); META = await api("/meta").catch(() => ({}));
+        ME = await api("/auth/me").catch(() => null);
+        if (new URLSearchParams(location.search).get("welcome")) { history.replaceState(null, "", "/app" + location.hash); setTimeout(() => toast("✓ Payment received. Welcome to iSigma: add your first website to start.", 7000, "ok"), 600); }
+        // the page was updated but the server process is still the old one: say so once, clearly, at the top
+        if (H.version !== APP_VERSION && !$("#oldsrv")) document.body.insertAdjacentHTML("afterbegin",
+          `<div id="oldsrv" class="oldsrv"><b>Restart iSigma to finish the update.</b> This page is version ${APP_VERSION}, but the server still runs ${esc(H.version || "an older version")}, so some pages will not load.
+          In the terminal running iSigma press Ctrl+C, then run <code>.\\start.ps1</code> (or <code>./start.sh</code>) and reload this page.</div>`);
+      }
       SITES = await api("/sites");
     } catch (e) { if (e.message === "Sign in required") return; }
     renderSide(r);
     renderAppbar(r);
+    if (LAST_PAGE === pageKey && !route._wn) { route._wn = 1; setTimeout(() => whatsNew(false), 900); }
     if (!DOCK.timer) pollDock();
     renderChatFab(r[1] === "site" ? r[2] : null);
     window.scrollTo(0, 0);
     const [, page, id, tab] = r;
     try {
-      const fn = !page ? viewHome : page === "check" ? () => viewCheck(id) : page === "add" ? viewAdd
+      const fn = !page ? viewHome : page === "sites" ? viewSites : page === "fixcenter" ? viewFleetFix : page === "activity" ? viewActivity
+        : page === "attention" ? viewAttention : page === "schedules" ? viewSchedules : page === "companies" ? viewCompanies : page === "company" ? () => viewCompany(id) : page === "check" ? () => viewCheck(id) : page === "add" ? viewAdd
         : page === "site" ? () => viewSite(id, tab || "overview") : page === "fix" ? () => viewFix(id) : null;
       if (!fn) { view().innerHTML = '<div class="empty">Page not found</div>'; return; }
       await fn();
@@ -461,12 +823,14 @@
   // ---------------------------------------------------------------- home / onboarding
   function checkForm(id = "cf") {
     return `<form class="check-form" id="${id}"><input type="text" name="url" placeholder="yourwebsite.com" aria-label="Website address" required>
+      <select name="platform" aria-label="What the site is built with" title="What the site is built with"><option value="auto">Detect platform</option>
+        ${Object.entries(META.platforms || {}).map(([k, v]) => `<option value="${k}">${esc(v.label)}</option>`).join("")}</select>
       <button class="btn primary">Run free health check</button></form>`;
   }
   function bindCheckForm(id = "cf") {
     const f = $("#" + id); if (!f) return;
     f.onsubmit = (e) => { e.preventDefault(); act(f.querySelector("button"), async () => {
-      const r = await api("/check", { body: { url: f.url.value } }); location.hash = "#/check/" + r.id; }); };
+      const r = await api("/check", { body: { url: f.url.value, platform: f.platform ? f.platform.value : "auto" } }); location.hash = "#/check/" + r.id; }); };
   }
 
   function viewHome() {
@@ -496,7 +860,7 @@
     const connected = SITES.filter((s) => s.connector.connected).length;
     const atRisk = SITES.filter((s) => s.last_score != null && s.last_score < 60).length;
     const kpi = (ico, cls, val, lbl, extra = "") => `<div class="card kpi"><div class="ico ${cls}">${ico}</div><div class="val">${val}</div><div class="lbl">${lbl}</div>${extra}</div>`;
-    const rows = [...SITES].sort((a, b) => (b.approvals || 0) - (a.approvals || 0) || (a.last_score ?? 101) - (b.last_score ?? 101)).map((s) => {
+    const rows = [...SITES].sort((a, b) => (b.approvals || 0) - (a.approvals || 0) || (a.last_score ?? 101) - (b.last_score ?? 101)).slice(0, 8).map((s) => {
       const sc = s.last_score;
       return `<tr><td><a class="site" href="#/site/${s.id}" style="color:inherit"><span class="grade g-${gradeOf(sc)}">${gradeOf(sc)}</span><span><b>${esc(s.name)}</b><span>${esc(s.url)}</span></span></a></td>
         <td><div class="row" style="gap:8px;flex-wrap:nowrap"><b>${sc ?? "–"}</b><div class="mini-bar"><div class="b-${scoreCls(sc || 0)}" style="width:${sc || 0}%"></div></div></div></td>
@@ -518,25 +882,104 @@
         ${kpi("⚠️", atRisk ? "red" : "green", atRisk, "Sites below grade D")}
         ${kpi("🚨", sum("incidents_open") ? "red" : "violet", sum("incidents_open"), "Open incidents")}
       </div>
-      <div class="card" style="margin-top:16px;padding:0;overflow:hidden"><div class="row between" style="padding:18px 22px"><div><h2>Fleet</h2><div class="mut small">Sorted by what needs you first</div></div>
-        <a class="btn sm" href="#/add">+ Add a site</a></div>
+      <div class="card" style="margin-top:16px;padding:0;overflow:hidden"><div class="row between" style="padding:18px 22px"><div><h2>Fleet</h2><div class="mut small">The ${Math.min(8, SITES.length)} sites that need you most</div></div>
+        <div class="row"><a class="btn sm" href="#/sites">View all ${SITES.length} sites →</a><a class="btn sm" href="#/add">+ Add a site</a></div></div>
         <div style="overflow-x:auto"><table class="t fleet"><thead><tr><th>Site</th><th>Health</th><th>Connection</th><th>Agent</th><th>Fixed (30 d)</th><th>Incidents</th><th>Checked</th><th></th></tr></thead><tbody>${rows}</tbody></table></div></div>
       <h2 style="margin:28px 0 14px">What the agent checks and fixes</h2>
       <div class="grid g3">${features.map(([i, t, d]) => `<div class="card feature"><div class="ficon">${i}</div><b>${t}</b><span class="mut small">${d}</span></div>`).join("")}</div>`;
     bindCheckForm();
   }
 
+  // Add one site, or many at once (paste a list, or load a .txt / .csv file). Checks run 3 at a time.
   function viewAdd() {
-    view().innerHTML = `<div class="topbar"><div><h1>Add a site</h1><div class="sub">iSigma runs a full health check straight away. Connect WordPress afterwards to unlock fixes.</div></div></div>
-      <form class="card stack" id="af" style="max-width:640px">
-        <div class="field"><label>Website address</label><input type="text" name="url" placeholder="https://yourwebsite.com" required></div>
-        <div class="field"><label>Name</label><input type="text" name="name" placeholder="Juniper & Oak Pantry"></div>
-        <div class="field"><label>How much should the agent do on its own?</label>${autonomyPicker("approve")}</div>
-        <div><button class="btn primary">Add site and run health check</button></div></form>`;
+    const mode = viewAdd.mode || "one";
+    view().innerHTML = `<div class="topbar"><div><div class="eyebrow">Tools</div><h1>Add sites to monitor</h1>
+        <div class="purpose">iSigma runs a full health check on every new site and then watches it around the clock. Connect WordPress afterwards to unlock fixes.</div></div></div>
+      <div class="seg" role="tablist"><button class="${mode === "one" ? "on" : ""}" data-m="one">One website</button><button class="${mode === "many" ? "on" : ""}" data-m="many">Many websites at once</button></div>
+      ${mode === "one" ? `<form class="card stack" id="af" style="max-width:980px">
+        <div class="steps3"><span class="on">1 Address</span><span id="st2">2 Platform</span><span id="st3">3 How to check</span></div>
+        <div class="field"><label>Website address</label><div class="row" style="flex-wrap:nowrap"><input type="text" name="url" placeholder="https://yourwebsite.com" required autofocus>
+          <button type="button" class="btn" id="detect">Continue</button></div></div>
+        <div id="plstep" hidden>
+          <div class="notice" id="detnote" style="margin-bottom:12px"></div>
+          <div class="field"><label>What is the site built with? <span class="mut small">Please confirm: the report and the checks follow this choice.</span></label><div id="plpick"></div></div>
+          <div class="field" id="modefield" hidden><label>How should iSigma check this WordPress site?</label>
+            <div class="grid g2"><label class="opt on"><input type="radio" name="check_mode" value="link" checked><b>Website link only</b><span class="mut small">Nothing to install. Full outside health check: security, speed, SEO, accessibility, broken parts, WordPress versions visible from outside. Monitoring around the clock.</span></label>
+              <label class="opt"><input type="radio" name="check_mode" value="connector"><b>Link + iSigma Connector plugin</b><span class="mut small">Everything above, plus the inside view (inactive plugins, PHP, database, malware scan of files) and fixes with restore points. You install the free plugin after adding the site.</span></label></div></div>
+          <div class="field"><label>Name <span class="mut small">(optional)</span></label><input type="text" name="name" placeholder="Juniper & Oak Pantry"></div>
+          <div class="field"><label>How much should the agent do on its own?</label>${autonomyPicker("approve")}</div>
+          <div><button class="btn primary" id="addgo">Add site and run health check</button></div></div></form>`
+      : `<form class="card stack" id="bf">
+        <div class="field"><label>Website addresses <span class="mut small">one per line, or separated by commas · up to 500</span></label>
+          <textarea name="urls" rows="9" placeholder="acme-dental.com&#10;https://blue-fork-bistro.com&#10;cedarlaw.ca, delta-yoga.com"></textarea>
+          <div class="row between"><span class="small mut" id="bcount">0 addresses</span>
+            <label class="btn sm" style="cursor:pointer">Load from a .txt or .csv file<input type="file" id="bfile" accept=".txt,.csv,text/plain,text/csv" hidden></label></div></div>
+        <div class="field"><label>How much should the agent do on its own? <span class="mut small">(for all of them, change per site later)</span></label>${autonomyPicker("approve")}</div>
+        <div class="field"><label>What are these sites built with?</label><select name="platform"><option value="auto">Detect it for each site (recommended for a mixed list)</option>
+          ${Object.entries(META.platforms || {}).map(([k, v]) => `<option value="${k}">All are: ${esc(v.label)}</option>`).join("")}</select>
+          <span class="mut small">Each site's platform can be changed later in its Settings. WordPress sites start with the link-only check; install the Connector on any of them for fixes.</span></div>
+        <label class="row" style="gap:8px"><input type="checkbox" name="scan" checked> Run a health check on each new site (3 run at the same time, the rest wait in line)</label>
+        <div><button class="btn primary" id="bgo">Add these sites</button></div></form>
+        <div id="bres"></div>`}`;
+    $$(".seg button").forEach((b) => (b.onclick = () => { viewAdd.mode = b.dataset.m; viewAdd(); }));
     bindAutonomy();
-    $("#af").onsubmit = (e) => { e.preventDefault(); const f = e.target; act(f.querySelector("button"), async () => {
-      const s = await api("/sites", { body: { url: f.url.value, name: f.name.value || undefined, autonomy: f.autonomy.value } });
-      location.hash = "#/site/" + s.id; }); };
+    if (mode === "one") {
+      const f = $("#af");
+      const bindPlat = () => {
+        $$("input[name=platform]", f).forEach((i) => (i.onchange = () => {
+          $$(".plat", f).forEach((o) => o.classList.toggle("on", o.contains(i) && i.checked));
+          $("#modefield").hidden = i.value !== "wordpress"; $("#st3").classList.add("on");
+        }));
+        $$("input[name=check_mode]", f).forEach((i) => (i.onchange = () => $$("#modefield .opt", f).forEach((o) => o.classList.toggle("on", o.contains(i) && i.checked))));
+      };
+      const detect = () => act($("#detect"), async () => {
+        if (!f.url.value.trim()) return toast("Enter the website address first", 4000, "warn");
+        const d = await api("/detect", { body: { url: f.url.value } });
+        const pick = d.platform || "other";
+        $("#detnote").className = "notice " + (d.platform ? "" : "warn");
+        $("#detnote").innerHTML = d.platform
+          ? `We had a quick look: this looks like <b>${esc(d.name)}</b> (${esc((META.platforms[d.platform] || {}).label || "")}), found in the ${esc((d.evidence || []).join(", "))}${d.also && d.also.length ? `; also seen: ${esc(d.also.join(", "))}` : ""}. <b>Please confirm or pick the right one.</b>`
+          : `We could not look at the site (${esc(d.message || "no answer")}). Pick what it is built with; you can change it later in Settings.`;
+        $("#plpick").innerHTML = platformPicker(pick, d.platform);
+        $("#plstep").hidden = false; $("#st2").classList.add("on"); $("#detect").textContent = "Look again";
+        $("#modefield").hidden = pick !== "wordpress";
+        bindPlat(); bindAutonomy();
+      });
+      $("#detect").onclick = detect;
+      f.url.onkeydown = (e) => { if (e.key === "Enter" && $("#plstep").hidden) { e.preventDefault(); detect(); } };
+      f.onsubmit = (e) => { e.preventDefault(); if ($("#plstep").hidden) return detect(); act($("#addgo"), async () => {
+        const platform = (f.querySelector("input[name=platform]:checked") || {}).value || "auto";
+        const check_mode = platform === "wordpress" ? f.querySelector("input[name=check_mode]:checked").value : "link";
+        const site = await api("/sites", { body: { url: f.url.value, name: f.name.value || undefined, autonomy: f.autonomy.value, platform, check_mode } });
+        if (check_mode === "connector") toast("Site added. Next: install the Connector plugin (steps on this page).", 6000, "ok");
+        location.hash = "#/site/" + site.id + (check_mode === "connector" ? "/connect" : ""); }); };
+      return;
+    }
+    const ta = $("#bf textarea");
+    const list = () => ta.value.split(/[\s,;]+/).map((x) => x.trim()).filter(Boolean);
+    const count = () => { const n = list().length; $("#bcount").textContent = `${n} address${n === 1 ? "" : "es"}`; };
+    ta.oninput = count;
+    $("#bfile").onchange = async (e) => {
+      const f = e.target.files[0]; if (!f) return;
+      const text = await f.text();
+      // keep anything that looks like a website address (CSV columns, quotes and headers are ignored)
+      const found = text.match(/(https?:\/\/)?([a-z0-9-]+\.)+[a-z]{2,}(\/[^\s,;"']*)?/gi) || [];
+      ta.value = [...new Set([...list(), ...found])].join("\n"); count();
+      toast(`${found.length} address${found.length === 1 ? "" : "es"} loaded from ${f.name}`, 4000, "ok");
+    };
+    $("#bf").onsubmit = (e) => { e.preventDefault(); const f = e.target; act($("#bgo"), async () => {
+      if (!list().length) return toast("Paste at least one website address", 4000, "warn");
+      const r = await api("/sites/bulk", { body: { urls: list(), autonomy: f.autonomy.value, scan: f.scan.checked, platform: f.platform.value } });
+      const ST = { added: ["green", "Added"], exists: ["blue", "Already monitored"], duplicate: ["", "Listed twice"], invalid: ["red", "Not an address"] };
+      $("#bres").innerHTML = `<div class="card" style="margin-top:16px"><div class="row between"><h2>${r.added} site${r.added === 1 ? "" : "s"} added</h2>
+          <a class="btn sm primary" href="#/sites">Open All sites →</a></div>
+        <p class="mut small">${f.scan.checked ? "Health checks run 3 at a time; each site's grade appears in All sites as soon as its check finishes." : "No health checks were started."}</p>
+        <table class="t"><thead><tr><th>You entered</th><th>Website</th><th>Result</th><th></th></tr></thead><tbody>
+        ${r.results.map((x) => `<tr><td class="small">${esc(x.input)}</td><td class="small">${esc(x.url || "–")}</td><td>${pill(...ST[x.status])} <span class="tiny mut">${esc(x.message || "")}</span></td>
+          <td style="text-align:right">${x.site_id ? `<a class="btn sm" href="#/site/${x.site_id}">Open</a>` : ""}</td></tr>`).join("")}</tbody></table></div>`;
+      if (r.added) { toast(`${r.added} site${r.added === 1 ? "" : "s"} added`, 4000, "ok"); SITES = await api("/sites"); renderSide((location.hash || "#/").split("/")); }
+    }); };
+    count();
   }
   function autonomyPicker(cur) {
     return `<div class="grid g3">${Object.entries(META.autonomy || {}).map(([k, v]) => {
@@ -568,9 +1011,69 @@
   }
 
   // ---------------------------------------------------------------- report
+  const PLAT_TEXT = {
+    wordpress: "WordPress core, plugin and theme versions, known vulnerabilities, abandoned and unused plugins, XML-RPC, public usernames, version leaks, and (with the Connector) the inside view.",
+    javascript: "Whether the content is in the HTML before JavaScript runs (search engines, link previews), public source maps, the size of the app's own JavaScript, framework version disclosure and hydration errors in a real browser.",
+    php: "PHP end of life, debug / error pages that leak code and secrets, PHP warnings printed on pages, and public Composer, artisan and log files.",
+    cms: "Public version files, end-of-life CMS versions and the default admin login address.",
+    hosted: "Apps and third-party scripts. Server settings (security headers, compression, caching) are run by the platform: they are shown for information and do not lower the grade.",
+    static: "A static site has no server-side code, so most server risks do not apply; the core checks cover the rest.",
+    other: "The core health check, plus secrets in the code and soft 404s.",
+  };
+  // Report card: what the site is built with, how it was checked, and the checks for that platform.
+  function platformCard(scan) {
+    const P = scan.platform;
+    if (!P) return "";
+    const ck = P.checks || [];
+    const mark = (ok) => (ok === true ? '<span class="c-good">✓</span>' : ok === false ? '<span class="c-bad">✕</span>' : '<span class="mut">–</span>');
+    return `<div class="card" style="margin-top:16px"><div class="row between"><div><h2>${esc(P.label || "Platform")} checks</h2>
+        <div class="mut small">${esc(P.name || P.label)} · ${P.mode === "connector" ? "checked by link and through the iSigma Connector plugin" : "checked by its link only (nothing installed)"}
+        ${P.declared && P.declared !== "auto" ? " · platform confirmed by you" : " · platform detected automatically"}</div></div>
+        <span class="plat-badge">${esc(PLAT_ICON[P.used] || "?")}</span></div>
+      <p class="small" style="margin:10px 0 6px"><b>What we look at on top of the standard health check:</b> ${esc(PLAT_TEXT[P.used] || PLAT_TEXT.other)}</p>
+      ${ck.length ? `<div class="pcheck">${ck.map((c) => `<div>${mark(c.ok)}<span><b>${esc(c.name)}</b>${c.detail ? `<small>${esc(c.detail)}</small>` : ""}</span></div>`).join("")}</div>` : ""}
+      ${P.used === "wordpress" && P.mode !== "connector" ? `<p class="small mut" style="margin-top:10px">Install the free iSigma Connector to add the inside view (inactive plugins, PHP, database, malware scan of files) and fixes with restore points.</p>` : ""}</div>`;
+  }
+
+  // Report card: hosting facts, how fast pages are built (cached vs uncached) and the database bloat / common problems.
+  function serverDbCard(scan) {
+    const m = scan.metrics || {}, tls = (scan.security_info || {}).tls || {}, dbo = (scan.database || {}).outside || {}, rep = scan.db_report || {};
+    const facts = [["Hosting / platform", m.host_platform], ["Web server", m.server], ["PHP (from headers)", m.powered_by],
+      ["Encryption", tls.protocol ? `${tls.protocol} · ${tls.issuer || ""} · ${tls.days_left} days left` : null], ["Compression", m.compression],
+      ["Page cache", dbo.page_cache || (dbo.ttfb_cached_ms ? "no page-cache header seen" : null)],
+      ["Third-party domains", Array.isArray(m.third_party) ? m.third_party.length : m.third_party],
+      ["Page weight", m.page_bytes ? `${(m.page_bytes / 1048576).toFixed(2)} MB in ${m.requests} requests` : null]].filter((x) => x[1] != null && x[1] !== "");
+    const times = [["Cached page", dbo.ttfb_cached_ms], ["Uncached page (database + PHP)", dbo.ttfb_uncached_ms]].filter((x) => x[1]);
+    if (!facts.length && !times.length && !(rep.common || []).length) return "";
+    const hasBloat = rep.bloat && rep.bloat.top_tables && rep.bloat.top_tables.length;
+    return `<div class="card" style="margin-top:16px"><h2>Server, hosting and database</h2>
+      <div class="grid g2" style="margin-top:12px"><div><div class="label">Hosting facts</div>${facts.map(([k, v]) => `<div class="checkrow"><span class="small mut">${esc(k)}</span><span class="small" style="text-align:right">${esc(v)}</span></div>`).join("")}</div>
+        <div><div class="label">How fast the server builds pages</div><p class="small mut" style="margin:4px 0 0">A slow uncached page with a fast cached one points at the database or PHP. Target: under 0.8 s.</p>
+          ${hbars(times.map(([k, v]) => ({ label: k, value: v, text: (v / 1000).toFixed(2) + " s", tip: `${k}: ${v} ms` })), { max: 1500, empty: "Not measured." })}</div></div>
+      ${hasBloat ? bloatReport({ ...rep, history: [] }).replace('<div class="card" style="margin-top:16px">', '<div style="margin-top:16px">') : `<h3 style="margin-top:18px">Common database problems</h3>${commonProblems(rep.common || [])}`}</div>`;
+  }
+
   function renderReport(scan, site, target) {
+    if (scan.reachable === false) {
+      const f = scan.findings[0] || {};
+      (target || view()).innerHTML = `<div class="card unreach"><div class="m-icon ${scan.blocked ? "" : "bad"}">${scan.blocked ? "🛡" : "!"}</div>
+        <h1>${esc(scan.blocked ? "This site's bot protection blocked the check" : "We could not reach this site")}</h1>
+        <p class="mut">${esc(scan.url)} · ${scan.started ? date(scan.started) + " " + time(scan.started) : ""}</p>
+        <div class="notice ${scan.blocked ? "warn" : "bad"}" style="text-align:left"><b>Why:</b> ${esc(f.detail || "No answer from the server.")}</div>
+        <div class="grid g2" style="text-align:left;margin-top:14px">
+          <div><div class="label">What it means</div><p>${esc(f.impact || "")}</p></div>
+          <div><div class="label">What to do</div><p>${esc(f.action || "")}</p></div></div>
+        <p class="small mut">No grade was given: a site that could not be checked is never scored as healthy or broken.${site ? " The last real score of this site is kept." : ""}</p>
+        <div class="row" style="justify-content:center;margin-top:8px"><button class="btn primary" id="retry">Try again</button>${site ? `<a class="btn" href="#/site/${site.id}/connect">Connect WordPress</a>` : ""}</div></div>`;
+      $("#retry").onclick = (e) => act(e.target, async () => {
+        if (site) { await api(`/sites/${site.id}/scan`, { body: {} }); toast("Health check started"); viewSite(site.id, "report"); }
+        else { const r = await api("/check", { body: { url: scan.url } }); location.hash = "#/check/" + r.id; }
+      });
+      return;
+    }
+    if (!DEV()) return renderSimpleReport(scan, site, target);
     const s = scan.score, cats = s.categories, n = scan.narrative || {};
-    const real = scan.findings.filter((f) => f.severity !== "info");
+    const real = scan.findings.filter((f) => f.severity !== "info" && !f.resolution);
     const top = real.slice(0, 3);
     const host = new URL(scan.url).hostname;
     const fixable = (f) => site && f.fix && f.decision && ["auto", "approval"].includes(f.decision.decision);
@@ -591,18 +1094,21 @@
     const html = `
       <div class="row between no-print" style="margin-bottom:16px"><div class="row"><span class="logo"><img src="${LOGO}" alt=""></span><div><b>iSigma</b><div class="mut tiny">Website Health Check</div></div></div>
         <div class="row"><span class="mut small">${new Date((scan.started || scan.created) * 1000).toLocaleString()}</span>
+        <span class="repver" id="repver"></span>
         <a class="btn sm primary" href="${link(`/api/scans/${scan.id}/report.pdf?download=1`)}">⬇ Download PDF report</a>
         <a class="btn sm" target="_blank" rel="noopener" href="${link(`/api/scans/${scan.id}/report.html`)}">Open printable report</a>
         <a class="btn sm" href="${link(`/api/scans/${scan.id}/report.csv`)}">Issues (CSV)</a>
         ${site ? `<button class="btn sm primary" id="rescan">Run again</button>` : ""}</div></div>
       <div class="card report-head"><div><div class="label">Prepared for ${esc(site?.name || host)}</div>
         <h1>${esc(n.headline || "Health check results")}</h1><p>${esc(n.summary || "")}</p>
-        <div class="row small mut" style="margin-top:14px">${wp.is_wp ? pill("blue", "WordPress " + (wp.core?.version || "")) : pill("", "Not WordPress")}
-          ${scan.sources?.connector ? pill("green", "Inside view via Connector") : pill("", "Outside scan")}
+        <div class="row small mut" style="margin-top:14px">${scan.platform ? pill("blue", (scan.platform.name || scan.platform.label) + (wp.is_wp && wp.core?.version ? " " + wp.core.version : "")) : wp.is_wp ? pill("blue", "WordPress " + (wp.core?.version || "")) : pill("", "Not WordPress")}
+          ${scan.sources?.connector ? pill("green", "Link + iSigma Connector") : pill("", "Checked by link only")}
           ${scan.sources?.browser ? pill("", "Real-browser checks") : ""}${n.source === "claude" ? pill("blue", "Written by Claude") : ""}
           <span>${scan.pages?.length || 1} pages · ${scan.duration}s</span></div></div>
         <div>${donut(s.overall, G ? G.grade.label : s.label, G ? G.grade.letter : null)}</div></div>
-      <div class="grid g4" style="margin-top:16px">${Object.entries(cats).map(([k, c]) => `<div class="card cat"><div class="top"><b>${esc(CAT[k])}</b><span class="row" style="gap:8px">${gbadge(gradeOf(c.score), "sm")}<span class="c-${scoreCls(c.score)}">${c.score}</span></span></div>
+      <div class="grid g4" style="margin-top:16px">${Object.entries(cats).map(([k, c]) => G && G.checklist[k] && G.checklist[k].total === 0 && !c.count
+        ? `<div class="card cat na"><div class="top"><b>${esc(CAT[k])}</b><span class="mut small">Not applicable</span></div><div class="bar"><div style="width:0"></div></div><div class="mut small">No checks of this kind apply to this platform.</div></div>`
+        : `<div class="card cat"><div class="top"><b>${esc(CAT[k])}</b><span class="row" style="gap:8px">${gbadge(gradeOf(c.score), "sm")}<span class="c-${scoreCls(c.score)}">${c.score}</span></span></div>
         <div class="bar"><div class="b-${scoreCls(c.score)}" style="width:${c.score}%"></div></div><div class="mut small">${G ? `${G.checklist[k].passed}/${G.checklist[k].total} checks passed · ` : ""}${c.count ? c.count + " issue" + (c.count > 1 ? "s" : "") : "no issues"}</div></div>`).join("")}
         <div class="card cat"><div class="top"><b>Phone speed</b><span class="c-${m.lcp_mobile_ms ? (m.lcp_mobile_ms <= 2500 ? "good" : m.lcp_mobile_ms <= 4000 ? "mid" : "bad") : "mid"}">${m.lcp_mobile_ms ? (m.lcp_mobile_ms / 1000).toFixed(1) + "s" : "–"}</span></div>
           <div class="mut small">Main content visible on a phone. Google target: 2.5 s. Server answers in ${m.ttfb_ms ? (m.ttfb_ms / 1000).toFixed(2) + " s" : "–"}.</div></div></div>
@@ -610,7 +1116,10 @@
         <div class="shot"><img src="${esc(shots.mobile)}" alt="Phone screenshot of ${esc(host)}" loading="lazy"><div class="cap">Phone</div></div></div>` : ""}
       ${scan.compare ? compareCard(scan.compare, G) : ""}
       ${top.length ? `<h2 style="margin:30px 0 14px">The ${top.length} issue${top.length > 1 ? "s" : ""} to fix first</h2>${top.map(issueCard).join("")}` : `<div class="card" style="margin-top:16px"><h2>No issues found 🎉</h2></div>`}
+      ${platformCard(scan)}
+      ${G && G.speed ? `<div class="card" style="margin-top:16px">${speedPanel(G.speed, true)}</div>` : ""}
       ${G ? insightCards(G) : ""}
+      ${serverDbCard(scan)}
       ${groups ? `<div class="card" style="margin-top:16px"><h2 style="margin-bottom:12px">Everything else we found</h2><table class="t"><thead><tr><th>Area</th><th>Findings</th><th>Highest priority</th><th>Example</th></tr></thead><tbody>${groups}</tbody></table></div>` : ""}
       <div class="card" style="margin-top:16px"><div class="row between"><h2>All findings</h2>${site && site.connector?.connected ? `<button class="btn sm green" id="autopilot">Fix all safe issues now</button>` : ""}</div>
         <div class="filters" style="margin-top:14px"><button class="on" data-f="">All (${real.length})</button>${Object.keys(CAT).map((c) => { const k = real.filter((f) => f.category === c).length; return k ? `<button data-f="${c}">${CAT[c]} (${k})</button>` : ""; }).join("")}</div>
@@ -621,6 +1130,11 @@
       <p class="small mut" style="margin-top:20px"><b>How we checked:</b> ${scan.sources?.connector ? "an outside scan plus the site's own inventory through the iSigma Connector." : "an outside scan only. We did not log in or change anything."} Scores are a snapshot and change as the site changes.
         ${scan.sources?.vulnerability_feed ? "" : " Known-vulnerability matching needs a WPScan or Wordfence key on the server; without it we flag abandoned, closed and outdated components."}</p>`;
     const el = target || view();
+    api(`/scans/${scan.id}/report-meta`).then((m) => {
+      const x = $("#repver"); if (!x || !m.version) return;
+      x.innerHTML = `<b>Report ${esc(m.label)}</b> · ${esc(m.report_id)}${m.previous ? ` · previous v${m.previous.version}: ${esc(m.previous.grade)} ${m.previous.score}` : ""}`;
+      x.title = `${m.platform} · ${m.mode} · iSigma v${m.app_version}`;
+    }).catch(() => {});
     el.innerHTML = html;
     $$("[data-f]", el).forEach((b) => (b.onclick = () => { $$("[data-f]", el).forEach((x) => x.classList.toggle("on", x === b));
       $$(".f-row", el).forEach((r) => (r.style.display = !b.dataset.f || r.dataset.cat === b.dataset.f ? "" : "none")); }));
@@ -653,10 +1167,10 @@
       <div class="card"><h2>Quick wins</h2><p class="mut small">Biggest improvement for the least effort.</p>
         ${G.quick_wins.map((q) => `<div class="checkrow"><span><span class="pri ${q.priority}">${q.priority}</span> <b>${esc(q.title)}</b><br><span class="mut small">${esc(q.action)}</span></span>
           <span class="small mut" style="white-space:nowrap">${esc(q.effort || "")}${q.agent ? " · agent" : ""}</span></div>`).join("") || '<div class="empty">Nothing quick left</div>'}</div></div>
-      <div class="card" style="margin-top:16px"><div class="row between"><h2>Parameter checklist</h2><span class="mut small">✓ passed · ✕ failed · – not applicable · ? needs the Connector</span></div>
+      <div class="card" style="margin-top:16px"><div class="row between"><h2>Parameter checklist</h2><span class="mut small">✓ passed · ✕ failed · – not applicable · ? not checked (hover for why)</span></div>
         <div class="grid g3" style="margin-top:14px">${Object.entries(G.checklist).map(([k, c]) => `<div class="checklist"><div class="row between"><b>${esc(c.title)}</b>
           <span class="row" style="gap:6px">${gbadge(gradeOf(G.categories[k] ? G.categories[k].score : null), "sm")}<b>${c.passed}/${c.total}</b></span></div>
-          ${c.items.map((i) => `<div class="ci ${icon[i.status][1]}">${icon[i.status][0]} ${esc(i.label)}</div>`).join("")}</div>`).join("")}</div></div>`;
+          ${c.items.map((i) => `<div class="ci ${icon[i.status][1]}" ${i.why ? `title="Not checked: ${esc(i.why)}"` : ""}>${icon[i.status][0]} ${esc(i.label)}${i.why ? ` <span class="tiny mut">(${esc(i.why)})</span>` : ""}</div>`).join("")}</div>`).join("")}</div></div>`;
   }
 
   function findingRow(f, site) {
@@ -720,26 +1234,447 @@
       ${themes ? `<table class="t" style="margin-top:14px"><thead><tr><th>Theme</th><th>Installed</th><th>Update</th><th>Status</th><th></th></tr></thead><tbody>${themes}</tbody></table>` : ""}</div>`;
   }
 
+  // ---------------------------------------------------------------- Admin / Developer mode
+  function setMode(m) {
+    if (m !== "dev" && m !== "simple") return;
+    if (m === MODE) return;
+    MODE = m; localStorage.setItem("isigma_mode", m); document.body.classList.toggle("dev", DEV());
+    toast(DEV() ? "Developer mode: fix steps, evidence and every technical section are shown" : "Admin mode: grades, plain-language results and one-click fixes", 3500, "info");
+    // a section Simple mode hides goes back to the overview
+    const r = (location.hash || "#/").split("/");
+    if (!DEV() && r[1] === "site" && r[3] && !SIMPLE_TABS.includes(r[3])) location.hash = `#/site/${r[2]}`;
+    else route();
+  }
+
+  // A dialog with a form: onOk returns true to close it.
+  function formModal({ title, icon = "✉", html, ok = "Save", onOpen, onOk, onCancel, wide }) {
+    const m = document.createElement("div");
+    m.className = "modal-bg";
+    m.innerHTML = `<div class="modal ${wide ? "" : "narrow"}" role="dialog" aria-modal="true" aria-label="${esc(title)}"><div class="m-icon info">${icon}</div><h2 class="m-title">${esc(title)}</h2>
+      <form class="m-body stack" novalidate>${html}<div class="row m-acts"><button type="button" class="btn" data-x>Cancel</button><button class="btn primary">${esc(ok)}</button></div></form></div>`;
+    document.body.appendChild(m);
+    const f = $("form", m);
+    const cancel = () => { closeModal(m); if (onCancel) onCancel(); };
+    m._esc = cancel;
+    m.addEventListener("mousedown", (e) => { if (e.target === m) cancel(); });
+    $("[data-x]", m).onclick = cancel;
+    f.onsubmit = (e) => { e.preventDefault(); act(f.querySelector(".m-acts .primary"), async () => { if (await onOk(f, m)) closeModal(m); }); };
+    if (onOpen) onOpen(f, m);
+    setTimeout(() => { const i = $("input:not([type=hidden]),select", f); if (i) i.focus(); }, 60);
+    return m;
+  }
+
+  // Email account used for scheduled reports and alerts (SMTP). The password never comes back to the browser.
+  async function mailSetup() {
+    const c = await api("/settings/mail");
+    const P = c.presets;
+    const cur = c.configured ? c.provider : "gmail";
+    return new Promise((resolve) => formModal({
+      title: "Set up email sending", icon: "✉", ok: "Save and send a test",
+      html: `<p class="small mut" style="margin:0">iSigma sends reports from an email account you own (SMTP), so they come from your address and land in the inbox. Pick your provider:</p>
+        <div class="field"><label>Email provider</label><select name="provider">${Object.entries(P).map(([k, v]) => `<option value="${k}" ${k === cur ? "selected" : ""}>${esc(v.label)}</option>`).join("")}</select>
+          <span class="small mut" id="mhelp"></span></div>
+        <div class="grid g2"><div class="field"><label>SMTP server</label><input type="text" name="host" value="${esc(c.host || P[cur].host)}" placeholder="smtp.example.com"></div>
+          <div class="field"><label>Port</label><select name="port"><option value="587">587 (TLS)</option><option value="465">465 (SSL)</option></select></div></div>
+        <div class="field"><label>Email address / user name</label><input type="text" name="user" value="${esc(c.user)}" placeholder="reports@yourbusiness.com" autocomplete="off"></div>
+        <div class="field"><label>Password ${c.password_set ? '<span class="pill green">saved</span>' : ""}</label><input type="password" name="password" placeholder="${c.password_set ? "Leave empty to keep the saved password" : "App password"}" autocomplete="new-password"></div>
+        <div class="field"><label>Send from</label><input type="text" name="from" value="${esc(c.from)}" placeholder="Same as the address above"></div>
+        <div class="field"><label>Send a test email to</label><input type="text" name="test" value="${esc(c.user && c.user.includes("@") ? c.user : "")}" placeholder="you@yourbusiness.com"></div>
+        ${c.source === ".env" ? '<p class="small mut" style="margin:0">Now using the SMTP settings from the .env file. Saving here replaces them.</p>' : ""}`,
+      onOpen: (f) => {
+        f.port.value = String(c.port || P[cur].port);
+        const help = () => { $("#mhelp").textContent = P[f.provider.value].help; };
+        f.provider.onchange = () => { const v = P[f.provider.value]; if (v.host) { f.host.value = v.host; f.port.value = String(v.port); } help(); };
+        help();
+      },
+      onOk: async (f) => {
+        await api("/settings/mail", { method: "PUT", body: { provider: f.provider.value, host: f.host.value.trim(), port: +f.port.value, user: f.user.value.trim(), password: f.password.value, from: f.from.value.trim() } });
+        H.mail_enabled = true;
+        if (f.test.value.trim()) {
+          try { await api("/settings/mail/test", { body: { to: f.test.value.trim() } }); toast("✓ Saved. Test email sent to " + f.test.value.trim() + ": check the inbox (and spam)", 6000, "ok"); }
+          catch (e) { toast("Saved, but the test email failed: " + e.message, 9000, "bad"); return false; }
+        } else toast("Email settings saved");
+        resolve(true); return true;
+      },
+      onCancel: () => resolve(false),
+    }));
+  }
+
+  // Run a health check now and email the report.
+  async function quickSend(site) {
+    if (!H.mail_enabled && !SUPERU()) return toast("Email sending is not switched on yet. Ask iSigma support to turn it on.", 7000, "warn");
+    if (!H.mail_enabled && !(await mailSetup())) return;
+    const sc = await api(`/sites/${site.id}/schedule`);
+    const pre = ((sc.schedule || {}).emails || sc.suggested_emails || []).join(", ");
+    formModal({ title: "Email the health report", icon: "✉", ok: "Run the check and send",
+      html: `<p class="small mut" style="margin:0">iSigma runs a fresh health check of <b>${esc(site.name)}</b> and emails the PDF report. It takes about a minute.</p>
+        <div class="field"><label>Send to</label><textarea name="emails" rows="2" placeholder="owner@business.com, manager@business.com">${esc(pre)}</textarea><span class="small mut">Separate addresses with commas.</span></div>`,
+      onOk: async (f) => { const r = await api(`/sites/${site.id}/schedule/send-now`, { body: { emails: f.emails.value } }); toast(`Report on its way to ${r.to.join(", ")}: the check runs first`, 6000, "ok"); return true; } });
+  }
+
+  // ---------------------------------------------------------------- speed (GTmetrix-style)
+  const fmtMs = (v) => (v == null ? "–" : v >= 1000 ? (v / 1000).toFixed(1) + " s" : Math.round(v) + " ms");
+  const fmtMB = (b) => (b == null ? "–" : b >= 1048576 ? (b / 1048576).toFixed(2) + " MB" : Math.round(b / 1024) + " KB");
+  const pctCls = (v) => (v == null ? "" : v >= 90 ? "good" : v >= 50 ? "mid" : "bad");
+  const metricVal = (m) => (m.value == null ? "–" : m.unit === "ms" ? fmtMs(m.value) : String(m.value));
+  function pctRing(v, label, sub) {
+    const c = 2 * Math.PI * 26, k = Math.max(0, Math.min(100, v || 0));
+    return `<div class="ring ${pctCls(v)}"><svg viewBox="0 0 64 64"><circle cx="32" cy="32" r="26" class="bg"/><circle cx="32" cy="32" r="26" class="fg" stroke-dasharray="${(c * k) / 100} ${c}"/></svg>
+      <b>${v == null ? "–" : v + "%"}</b></div><div><div class="label">${esc(label)}</div><div class="small mut">${esc(sub)}</div></div>`;
+  }
+  // The speed block: grade, Performance, Structure, metrics with their score, page details. `dev` adds weights and targets.
+  function speedPanel(sp, dev) {
+    if (!sp) return "";
+    if (!sp.available) return `<h2>Speed</h2><div class="notice" style="margin-top:10px">The speed grade could not be calculated for this check. ${esc(sp.why || "")}</div>`;
+    const p = sp.page || {};
+    const details = [["Fully loaded", fmtMs(p.fully_loaded_ms), "Until everything on the page finished loading"], ["Server response", fmtMs(p.ttfb_ms), "Time to the first byte from the server"],
+      ["Page size", fmtMB(p.page_bytes), "Everything the browser downloads"], ["Requests", p.requests ?? "–", "Files the page needs"]].filter((x) => x[1] !== "–");
+    return `<div class="row between"><h2>Speed</h2><span class="small mut">${esc(sp.source || "")}</span></div>
+      <div class="sp-top"><div class="sp-grade">${gbadge(sp.grade.letter, "xl")}<div><div class="label">Speed grade</div><b>${sp.score}%</b><div class="small mut">${esc(sp.grade.label)}</div></div></div>
+        <div class="sp-ring">${pctRing(sp.performance, "Performance", "How fast it loads and becomes usable")}</div>
+        <div class="sp-ring">${pctRing(sp.structure, "Structure", `${sp.structure_checks.passed} of ${sp.structure_checks.total} speed best practices`)}</div></div>
+      <div class="sp-metrics">${sp.metrics.map((m) => `<div class="spm ${pctCls(m.score)}" data-tip="${esc(m.what + " Good: " + m.target + (dev ? " · weight " + Math.round(m.weight * 100) + "%" : ""))}">
+        <div class="small mut">${esc(m.name)}</div><b>${metricVal(m)}</b><div class="bar"><div style="width:${m.score ?? 0}%"></div></div>
+        <div class="tiny mut">${m.score == null ? "not measured" : m.rating === "good" ? "Good" : m.rating === "poor" ? "Slow" : "Needs work"}${dev && m.score != null ? " · score " + m.score : ""}</div></div>`).join("")}</div>
+      ${details.length ? `<div class="sp-details">${details.map(([k, v, why]) => `<div title="${esc(why)}"><span class="small mut">${k}</span><b>${esc(v)}</b></div>`).join("")}</div>` : ""}
+      ${sp.structure_checks.failed.length ? `<div class="sp-fix"><b>To make it faster:</b> ${sp.structure_checks.failed.map(esc).join(" · ")}</div>` : ""}
+      <p class="tiny mut" style="margin:10px 0 0">Speed grade = 70% Performance + 30% Structure, the way GTmetrix calculates it. Performance uses Google Lighthouse's scoring of the phone test. It is shown next to the health grade and does not change it.</p>`;
+  }
+
+  // ---------------------------------------------------------------- the Simple-mode report (GTmetrix-style)
+  const PRI_SIMPLE = { P1: ["red", "Fix now"], P2: ["amber", "Fix soon"], P3: ["blue", "Worth fixing"], P4: ["", "Nice to have"] };
+  const WHO_SIMPLE = { auto: ["green", "iSigma fixes it"], approval: ["green", "iSigma fixes it after your OK"], report: ["blue", "iSigma can fix it once WordPress is connected"],
+    human: ["amber", "Needs a developer"], manual: ["", "Done in your hosting or domain account"], resolved: ["green", "Resolved by you"] };
+  // A site that is not WordPress has no Connector: its developer makes every code change (the full report has the exact steps).
+  const notWP = (scan, site) => (site ? !usesConnector(site) : false) || !!(scan && scan.platform && scan.platform.used && scan.platform.used !== "wordpress");
+  function simpleIssue(f, site, open, nonwp) {
+    const can = !nonwp && site && f.fix && f.decision && ["auto", "approval"].includes(f.decision.decision);
+    const pr = PRI_SIMPLE[f.priority] || ["", f.priority];
+    const dec = f.decision && f.decision.decision;
+    const who = nonwp && dec !== "resolved" ? (f.owner === "you" || dec === "manual" ? ["", "You or your host can do this"] : ["amber", "Your developer (exact steps in the report)"])
+      : f.decision ? WHO_SIMPLE[dec] : f.owner === "you" ? ["", "You can do this"] : ["amber", "Needs a developer"];
+    return `<details class="si" data-cat="${esc(f.category)}" ${open ? "open" : ""}><summary><span class="pill ${pr[0]}">${pr[1]}</span><span class="t"><b>${esc(f.title)}</b><span class="small mut">${esc(CAT[f.category] || "")}</span></span>
+        ${can ? `<button class="btn sm primary" data-fix="${esc(f.id)}">Fix it for me</button>` : ""}</summary>
+      <div class="si-body"><p>${esc(f.impact || "")}</p><div class="row">${who ? pill(who[0], who[1]) : ""}${f.effort ? `<span class="small mut">About ${esc(f.effort)}</span>` : ""}
+        ${site && !f.resolution ? `<button class="btn sm ghost" data-resolve="${esc(f.id)}">Not a problem for us…</button>` : ""}
+        <button class="btn sm ghost" data-devmode>How to fix it (Developer mode)</button></div></div></details>`;
+  }
+  function renderSimpleReport(scan, site, target) {
+    const el = target || view();
+    const s = scan.score, G = scan.grades || {}, n = scan.narrative || {}, sp = G.speed || {};
+    const real = scan.findings.filter((f) => f.severity !== "info" && !f.resolution);
+    const host = new URL(scan.url).hostname;
+    const shots = scan.render?.screenshots || {};
+    const when = new Date((scan.started || scan.created) * 1000);
+    const vit = (sp.metrics || []).filter((m) => ["lcp", "tbt", "cls"].includes(m.key));
+    const cats = Object.entries(s.categories).filter(([k, c]) => !(G.checklist && G.checklist[k] && G.checklist[k].total === 0 && !c.count));
+    el.innerHTML = `
+      <div class="card gt-head"><div class="gt-shot">${shots.desktop ? `<img src="${esc(shots.desktop)}" alt="Screenshot of ${esc(host)}" loading="lazy">` : `<div class="gt-noshot">${svg("site", "")}</div>`}</div>
+        <div class="gt-meta"><div class="label">Health report for</div><h1>${esc(site?.name || host)}</h1><a class="small" href="${esc(scan.url)}" target="_blank" rel="noopener">${esc(scan.url)} ↗</a>
+          <div class="gt-facts small mut"><span>Checked ${esc(when.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }))}, ${esc(time(scan.started || scan.created))}</span>
+            <span>${esc((scan.platform && (scan.platform.name || scan.platform.label)) || "Website")}</span><span>${scan.sources?.browser ? "Phone and desktop, in a real browser" : "Checked by its link"}</span><span id="repver"></span></div>
+          <div class="row gt-acts"><a class="btn sm primary" href="${link(`/api/scans/${scan.id}/report.pdf?download=1`)}">⬇ Download PDF</a>
+            ${site ? `<button class="btn sm" id="mailnow">${svg("mail", "ic")} Email this report</button><button class="btn sm" id="rescan">Run again</button>` : ""}</div></div></div>
+      <div class="card gt-sum">
+        <div class="gt-cell"><div class="label">Health grade</div><div class="gt-big">${gbadge(G.grade ? G.grade.letter : gradeOf(s.overall), "xl")}<div><b class="gt-num">${s.overall}<small>/100</small></b><div class="small mut">${esc(G.grade ? G.grade.label : s.label)}</div></div></div></div>
+        <div class="gt-cell"><div class="label">Speed grade</div>${sp.available ? `<div class="gt-big">${gbadge(sp.grade.letter, "xl")}<div class="gt-pp"><div><span class="small mut">Performance</span><b class="c-${pctCls(sp.performance)}">${sp.performance}%</b></div>
+            <div><span class="small mut">Structure</span><b class="c-${pctCls(sp.structure)}">${sp.structure}%</b></div></div></div>` : `<div class="small mut" style="margin-top:10px">Not measured on this check</div>`}</div>
+        <div class="gt-cell wide"><div class="label">Web Vitals <span class="tiny mut" style="text-transform:none;letter-spacing:0">on a phone</span></div><div class="gt-vit">${vit.length ? vit.map((m) => `<div class="${pctCls(m.score)}" data-tip="${esc(m.what + " Good: " + m.target)}">
+            <span class="small">${esc(m.key === "lcp" ? "Largest Contentful Paint" : m.key === "tbt" ? "Total Blocking Time" : "Cumulative Layout Shift")}</span><b>${metricVal(m)}</b></div>`).join("") : '<span class="small mut">Not measured</span>'}</div></div></div>
+      <div class="card gt-say">${(() => { const fs = friendlySay(scan); return `<h2>${esc(fs.title)}</h2><p>${esc(fs.text)}</p>`; })()}</div>
+      <div class="gt-tabs" role="tablist">${[["sum", "Summary"], ["speed", "Speed"], ["issues", `Problems (${real.length})`], ["hist", "History"]].map(([k, l], i) => `<button role="tab" data-gt="${k}" class="${i ? "" : "on"}">${l}</button>`).join("")}</div>
+      <div id="gtpane"></div>
+      ${!site ? `<div class="cta" style="margin-top:16px"><h2>Want these fixed?</h2><p>Add this site and iSigma fixes the safe issues, watches the site around the clock and emails you this report every week.</p>
+        <div class="row" style="margin-top:16px"><button class="btn primary" id="adopt">Add this site</button><a class="btn" href="#/check">Check another site</a></div></div>` : ""}`;
+    const pane = $("#gtpane", el);
+    const draw = (k) => {
+      $$("[data-gt]", el).forEach((b) => b.classList.toggle("on", b.dataset.gt === k));
+      if (k === "sum") {
+        const sch = site && site.report_schedule && site.report_schedule.enabled;
+        pane.innerHTML = `<div class="gt-areas">${cats.map(([k2, c]) => `<a class="gt-area" href="#" data-area="${k2}"><span>${gbadge(gradeOf(c.score))}</span><span><b>${esc(CAT[k2])}</b>
+            <small>${c.count ? `${c.count} problem${c.count > 1 ? "s" : ""}` : "No problems"}</small></span></a>`).join("")}</div>
+          <div class="grid g-main gt-top-grid" style="margin-top:16px"><div class="card"><div class="row between"><h2>Top problems</h2>${real.length > 5 ? `<a href="#" data-goto="issues" class="small">See all ${real.length} →</a>` : ""}</div>
+              <p class="small mut" style="margin:4px 0 10px">What to fix first and what it means for your business.</p>
+              ${real.slice(0, 5).map((f, i) => simpleIssue(f, site, i === 0, notWP(scan, site))).join("") || '<div class="empty">No problems found 🎉</div>'}</div>
+            <div class="stack"><div class="card">${sp.available ? `<h2>Page details</h2><div class="sp-details col">${[["Fully loaded", fmtMs(sp.page.fully_loaded_ms)], ["Page size", fmtMB(sp.page.page_bytes)], ["Requests", sp.page.requests ?? "–"], ["Server response", fmtMs(sp.page.ttfb_ms)]]
+                .filter((x) => x[1] !== "–").map(([a, b]) => `<div><span class="small mut">${a}</span><b>${esc(b)}</b></div>`).join("")}</div>` : `<h2>Page details</h2><p class="small mut">Measured when the real-browser test can run.</p>`}</div>
+              ${site ? `<div class="card sch-cta"><div class="row">${svg("calendar")}<h2>${sch ? "Report by email" : "Get this report by email"}</h2></div>
+                <p class="small mut">${sch ? esc(site.report_schedule.emails.join(", ")) : "Every day, week or month at the time you choose: iSigma checks the site and emails the PDF."}</p>
+                <a class="btn sm ${sch ? "" : "primary"}" href="#/site/${site.id}/schedule">${sch ? "Change the schedule" : "Schedule it"}</a></div>` : ""}</div></div>`;
+      } else if (k === "speed") {
+        pane.innerHTML = `<div class="card">${speedPanel(sp, false)}</div>
+          ${G.cwv ? `<div class="card" style="margin-top:16px"><div class="row between"><h2>Google's Core Web Vitals</h2>${G.cwv.passed ? pill("green", "Passed") : G.cwv.passed === false ? pill("red", "Not passed") : pill("", "Not measured")}</div>
+            <p class="small mut">Google uses these to rank pages. Passing them means visitors get a fast, stable page.</p></div>` : ""}`;
+      } else if (k === "issues") {
+        const areas = Object.keys(CAT).filter((c) => real.some((f) => f.category === c));
+        pane.innerHTML = `<div class="card"><div class="filters"><button class="on" data-f="">All (${real.length})</button>${areas.map((c) => `<button data-f="${c}">${CAT[c]} (${real.filter((f) => f.category === c).length})</button>`).join("")}</div>
+          <div id="silist">${real.map((f) => simpleIssue(f, site, false, notWP(scan, site))).join("") || '<div class="empty">No problems found 🎉</div>'}</div>
+          ${scan.findings.some((f) => f.resolution) ? `<p class="small mut" style="margin-top:12px">${scan.findings.filter((f) => f.resolution).length} marked as not a problem by you (not counted in the grade).</p>` : ""}</div>`;
+        $$("[data-f]", pane).forEach((b) => (b.onclick = () => { $$("[data-f]", pane).forEach((x) => x.classList.toggle("on", x === b)); $$(".si", pane).forEach((r) => (r.style.display = !b.dataset.f || r.dataset.cat === b.dataset.f ? "" : "none")); }));
+      } else if (k === "hist") {
+        if (!site) { pane.innerHTML = '<div class="card"><div class="empty">Add this site to keep a history of every check and see the grade over time.</div></div>'; }
+        else {
+          pane.innerHTML = '<div class="card"><div class="empty"><span class="spin"></span></div></div>';
+          api(`/sites/${site.id}/report-versions`).then((v) => {
+            const pts = v.versions.filter((x) => x.score != null).map((x) => ({ t: x.time, v: x.score })).reverse();
+            pane.innerHTML = `<div class="card"><h2>Health score over time</h2>${lineChart(pts, (x) => String(Math.round(x)), "Health score")}</div>
+              <div class="card" style="margin-top:16px"><h2>Every report</h2>${v.versions.length ? `<table class="t"><thead><tr><th>Report</th><th>Date</th><th>Grade</th><th>Problems</th><th></th></tr></thead><tbody>${v.versions.map((x) => `<tr><td><b>v${x.version}</b></td><td>${date(x.time)} ${time(x.time)}</td>
+                <td>${gbadge(x.grade, "sm")} ${x.score ?? "–"}</td><td>${x.issues}</td><td style="text-align:right"><a class="btn sm" href="${link(`/api/scans/${x.id}/report.pdf?download=1`)}">PDF</a></td></tr>`).join("")}</tbody></table>` : '<div class="empty">No reports yet.</div>'}</div>`;
+            fitTables(pane);
+          }).catch((e) => { pane.innerHTML = `<div class="notice bad">${esc(e.message)}</div>`; });
+        }
+      }
+      bindFixButtons(pane, site);
+      $$("[data-devmode]", pane).forEach((b) => (b.onclick = (e) => { e.preventDefault(); setMode("dev"); }));
+      $$("[data-goto]", pane).forEach((a) => (a.onclick = (e) => { e.preventDefault(); draw(a.dataset.goto); }));
+      $$("[data-area]", pane).forEach((a) => (a.onclick = (e) => { e.preventDefault(); draw("issues"); const b = $(`[data-f="${a.dataset.area}"]`, pane); if (b) b.click(); }));
+    };
+    $$("[data-gt]", el).forEach((b) => (b.onclick = () => draw(b.dataset.gt)));
+    draw("sum");
+    api(`/scans/${scan.id}/report-meta`).then((m) => { const x = $("#repver", el); if (x && m.version) x.textContent = `Report ${m.label} · ${m.report_id}`; }).catch(() => {});
+    if ($("#adopt", el)) $("#adopt", el).onclick = (e) => act(e.target, async () => { const s2 = await api("/sites", { body: { url: scan.url } }); location.hash = "#/site/" + s2.id; });
+    if ($("#rescan", el)) $("#rescan", el).onclick = (e) => act(e.target, async () => { await api(`/sites/${site.id}/scan`, { body: {} }); toast("Health check started"); route(); });
+    if ($("#mailnow", el)) $("#mailnow", el).onclick = () => quickSend(site);
+  }
+
+  // ---------------------------------------------------------------- scheduled reports
+  const WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+  const ordinal = (d) => d + (d % 100 >= 11 && d % 100 <= 13 ? "th" : { 1: "st", 2: "nd", 3: "rd" }[d % 10] || "th");
+  const DL = { sent: ["green", "Sent"], failed: ["red", "Failed"], retrying: ["amber", "Retrying"], running: ["blue", "Preparing"] };
+  // The next run, computed in the browser for the live preview (the server computes the real one in the same way).
+  function nextRunLocal(freq, weekday, day, hhmm) {
+    const [h, m] = hhmm.split(":").map(Number), now = new Date();
+    const c = new Date(now); c.setHours(h, m, 0, 0);
+    for (let i = 0; i < 400; i++) {
+      const wd = (c.getDay() + 6) % 7; // Monday = 0
+      if ((freq === "daily" || (freq === "weekly" && wd === weekday) || (freq === "monthly" && c.getDate() === day)) && c > now) return c;
+      c.setDate(c.getDate() + 1); c.setHours(h, m, 0, 0);
+    }
+    return null;
+  }
+  const whenText = (d) => d ? d.toLocaleString(undefined, { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "–";
+  function deliveriesTable(list) {
+    return list.length ? `<table class="t"><thead><tr><th>When</th><th>Sent to</th><th>Score</th><th>Status</th></tr></thead><tbody>${list.map((x) => `<tr><td class="small">${date(x.created)} ${time(x.created)}<div class="tiny mut">${esc(x.trigger === "manual" ? "Sent now" : "Scheduled")}</div></td>
+      <td class="small">${esc((x.to || []).join(", "))}</td><td>${x.score != null ? gbadge(gradeOf(x.score), "sm") + " " + x.score : "–"}</td>
+      <td>${pill(...(DL[x.status] || ["", x.status]))}${x.status === "running" ? ` <span class="tiny mut">${esc(x.step || "")}</span>` : ""}${x.error ? `<div class="tiny c-bad">${esc(x.error)}</div>` : ""}${x.scan_id && x.status === "sent" ? ` <a class="tiny" href="${link(`/api/scans/${x.scan_id}/report.pdf?download=1`)}">PDF</a>` : ""}</td></tr>`).join("")}</tbody></table>`
+      : '<div class="empty">Nothing sent yet.</div>';
+  }
+  async function scheduleTab(d) {
+    const s = d.site, el = $("#sch");
+    const r = await api(`/sites/${s.id}/schedule`);
+    const sc = r.schedule || { enabled: true, frequency: "weekly", weekday: 0, day: 1, time: "09:00", emails: r.suggested_emails };
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "";
+    el.innerHTML = `<div class="grid g-main"><div class="card"><div class="row between"><h2>Email the health report automatically</h2>${r.schedule ? (r.schedule.enabled ? pill("green", "On") : pill("", "Paused")) : ""}</div>
+        <p class="small mut">At the time you choose, iSigma runs a full health check of ${esc(s.name)} and emails the PDF report (grade, speed, top problems, what changed) to everyone on the list.</p>
+        ${r.mail_enabled ? "" : `<div class="notice warn" style="margin:12px 0"><b>Set up email sending first.</b> Connect the email account the reports are sent from (Gmail, Outlook, Zoho, Brevo, your host…). Takes a minute.
+          ${SUPERU() ? '<div style="margin-top:10px"><button class="btn sm primary" id="mailset">Set up email</button></div>' : '<div class="small" style="margin-top:6px">iSigma support switches email sending on for your account. You can save the schedule now.</div>'}</div>`}
+        <form id="schf" class="stack" style="margin-top:14px">
+          <label class="tg"><input type="checkbox" name="enabled" ${sc.enabled !== false ? "checked" : ""}><span class="tg-ui"></span><b>Send reports on a schedule</b></label>
+          <div class="field"><label>How often</label><div class="seg" id="freq">${["daily", "weekly", "monthly"].map((f) => `<button type="button" data-fq="${f}" class="${sc.frequency === f ? "on" : ""}">${f[0].toUpperCase() + f.slice(1)}</button>`).join("")}</div></div>
+          <div class="grid g2"><div class="field" id="fwd"><label>Day of the week</label><select name="weekday">${WEEKDAYS.map((w, i) => `<option value="${i}" ${+sc.weekday === i ? "selected" : ""}>${w}</option>`).join("")}</select></div>
+            <div class="field" id="fdm"><label>Day of the month</label><select name="day">${Array.from({ length: 28 }, (_, i) => i + 1).map((x) => `<option value="${x}" ${+sc.day === x ? "selected" : ""}>${ordinal(x)}</option>`).join("")}</select></div>
+            <div class="field"><label>Time</label><input type="time" name="time" value="${esc(sc.time || "09:00")}" required></div></div>
+          <div class="field"><label>Send to</label><textarea name="emails" rows="2" placeholder="owner@business.com, manager@business.com">${esc((sc.emails || []).join(", "))}</textarea>
+            <span class="small mut">Separate addresses with commas (up to 20). Everyone gets the same email with the PDF attached.</span></div>
+          <div class="sch-prev" id="schprev"></div>
+          <div class="row"><button class="btn primary">Save schedule</button><button type="button" class="btn" id="sendnow">${svg("mail", "ic")} Send a report now</button>
+            ${r.schedule ? '<button type="button" class="btn danger" id="schdel">Remove schedule</button>' : ""}</div>
+          <p class="tiny mut" style="margin:0">Times are in your time zone (${esc(tz || "this computer's time")}). iSigma must be running at that time: on a laptop that sleeps, use the server install so reports never miss a slot.</p>
+        </form></div>
+      <div class="stack"><div class="card"><h2>What the email looks like</h2><div class="mail-mock"><div class="mm-h"><b>${esc(s.name)}: health report v3 · grade B (84/100)</b><span class="tiny mut">from your email account · PDF attached</span></div>
+          <div class="mm-b"><div class="row">${gbadge("B")}<b>84/100</b><span class="small mut">Good</span><span class="small c-good">▲ +6 since the last check</span></div>
+          <div class="small" style="margin-top:8px"><b>Fix these first</b><ol style="margin:4px 0 0;padding-left:18px"><li>The top 3 problems, in plain words</li><li>…with what each one means for the business</li></ol></div>
+          <div class="mm-att">📎 health-report-${esc(new URL(s.url).hostname)}-v3.pdf</div></div></div></div>
+        <div class="card"><div class="row between"><h2>Sent reports</h2><span class="small mut">Failed emails are retried 3 times</span></div><div id="dlist" style="margin-top:8px">${deliveriesTable(r.deliveries)}</div></div></div></div>`;
+    fitTables(el);
+    const f = $("#schf");
+    let freq = sc.frequency || "weekly";
+    const prev = () => {
+      $("#fwd").style.display = freq === "weekly" ? "" : "none"; $("#fdm").style.display = freq === "monthly" ? "" : "none";
+      const t = f.time.value || "09:00", wd = +f.weekday.value, dm = +f.day.value;
+      const txt = freq === "daily" ? `Every day at ${t}` : freq === "weekly" ? `Every ${WEEKDAYS[wd]} at ${t}` : `On the ${ordinal(dm)} of every month at ${t}`;
+      const n = f.emails.value.split(/[\s,;]+/).filter(Boolean).length;
+      $("#schprev").innerHTML = f.enabled.checked ? `${svg("calendar")}<span><b>${txt}</b><br><span class="small mut">Next report: ${whenText(nextRunLocal(freq, wd, dm, t))} · to ${n} address${n === 1 ? "" : "es"}</span></span>`
+        : `${svg("calendar")}<span><b>Paused</b><br><span class="small mut">No reports are sent until you switch it back on.</span></span>`;
+    };
+    $$("[data-fq]", f).forEach((b) => (b.onclick = () => { freq = b.dataset.fq; $$("[data-fq]", f).forEach((x) => x.classList.toggle("on", x === b)); prev(); }));
+    ["weekday", "day", "time", "emails"].forEach((k) => f[k].addEventListener("input", prev)); f.enabled.onchange = prev;
+    prev();
+    f.onsubmit = (e) => { e.preventDefault(); act(f.querySelector(".btn.primary"), async () => {
+      if (f.enabled.checked && !H.mail_enabled && SUPERU() && !(await mailSetup())) return;
+      const x = await api(`/sites/${s.id}/schedule`, { method: "PUT", body: { enabled: f.enabled.checked, frequency: freq, weekday: +f.weekday.value, day: +f.day.value, time: f.time.value, emails: f.emails.value, timezone: tz } });
+      toast(x.schedule.enabled ? `✓ Saved: ${x.text}. Next report ${whenText(new Date(x.next_run * 1000))}` : "Schedule paused", 6000);
+      const ss = SITES.find((y) => y.id === s.id); if (ss) ss.report_schedule = x.schedule;
+      scheduleTab({ ...d, site: { ...s, report_schedule: x.schedule } }); }); };
+    $("#sendnow").onclick = () => quickSend(s);
+    if ($("#mailset")) $("#mailset").onclick = async () => { if (await mailSetup()) scheduleTab(d); };
+    if ($("#schdel")) $("#schdel").onclick = async () => {
+      if (!(await confirmBox("Remove this schedule?", "No more reports are emailed for this site. The reports already sent stay listed.", "Remove", true))) return;
+      await api(`/sites/${s.id}/schedule`, { method: "DELETE" }); toast("Schedule removed"); scheduleTab(d); };
+    if (r.running || r.deliveries.some((x) => x.status === "running"))
+      POLL = setTimeout(() => { if ((location.hash || "").endsWith("/schedule") && !$(".modal-bg")) api(`/sites/${s.id}/schedule`).then((y) => { const L = $("#dlist"); if (L) { L.innerHTML = deliveriesTable(y.deliveries); fitTables(L); } if (y.running || y.deliveries.some((x) => x.status === "running")) scheduleTab(d); }); }, 5000);
+  }
+
+  // Fleet page: every site's schedule, the email account, the last deliveries.
+  async function viewSchedules() {
+    const r = await api("/schedules");
+    const on = r.sites.filter((x) => x.schedule && x.schedule.enabled);
+    const mail = SUPERU() ? await api("/settings/mail").catch(() => ({})) : { configured: H.mail_enabled, user: "iSigma", managed: true };
+    view().innerHTML = `<div class="topbar"><div><div class="eyebrow">Fleet</div><h1>Scheduled reports</h1><div class="purpose">Health reports emailed automatically, daily, weekly or monthly, for every site.</div></div></div>
+      <div class="grid g3"><div class="card stat"><div class="label">Sites with a schedule</div><div class="big">${on.length}<small> of ${r.sites.length}</small></div></div>
+        <div class="card stat"><div class="label">Next report</div><div class="big" style="font-size:20px">${on.length ? whenText(new Date(Math.min(...on.map((x) => x.next_run || Infinity)) * 1000)) : "–"}</div></div>
+        <div class="card stat"><div class="label">Email sending</div><div style="margin:8px 0">${mail.configured ? pill("green", "Set up") + ` <span class="small mut">${esc(mail.user || mail.host)}</span>` : pill("amber", "Not set up")}</div>
+          ${mail.managed ? '<div class="small mut">Sent by iSigma</div>' : `<button class="btn sm ${mail.configured ? "" : "primary"}" id="mailset">${mail.configured ? "Change email account" : "Set up email"}</button>`}</div></div>
+      <div class="card" style="margin-top:16px"><table class="t"><thead><tr><th>Site</th><th>Schedule</th><th>Next report</th><th>Last report</th><th></th></tr></thead><tbody>
+        ${r.sites.map((x) => { const L = x.last_delivery; return `<tr><td><b>${esc(x.name)}</b><div class="tiny mut">${esc(x.url.replace(/^https?:\/\//, ""))}</div></td>
+          <td>${x.schedule ? (x.schedule.enabled ? esc(x.text) : pill("", "Paused")) : '<span class="mut small">Not scheduled</span>'}${x.schedule && x.schedule.emails ? `<div class="tiny mut">${esc(x.schedule.emails.join(", "))}</div>` : ""}</td>
+          <td class="small">${x.next_run ? whenText(new Date(x.next_run * 1000)) : "–"}</td>
+          <td>${L ? `${pill(...(DL[L.status] || ["", L.status]))} <span class="tiny mut">${ago(L.created)}</span>` : '<span class="mut small">–</span>'}</td>
+          <td style="text-align:right"><a class="btn sm ${x.schedule ? "" : "primary"}" href="#/site/${x.site_id}/schedule">${x.schedule ? "Edit" : "Schedule"}</a></td></tr>`; }).join("") || '<tr><td colspan="5" class="empty">Add a site first.</td></tr>'}</tbody></table></div>`;
+    fitTables(view());
+    if ($("#mailset")) $("#mailset").onclick = async () => { if (await mailSetup()) viewSchedules(); };
+  }
+
+  // ---------------------------------------------------------------- accounts
+  function changePassword() {
+    formModal({ title: "Change your password", icon: "🔒", ok: "Change password",
+      html: `<div class="field"><label>Current password</label><input type="password" name="cur" autocomplete="current-password"></div>
+        <div class="field"><label>New password</label><input type="password" name="n1" autocomplete="new-password" placeholder="At least 8 characters"></div>
+        <div class="field"><label>New password again</label><input type="password" name="n2" autocomplete="new-password"></div>`,
+      onOk: async (f) => {
+        if (f.n1.value !== f.n2.value) throw new Error("The two new passwords are different");
+        await api("/auth/password", { body: { current: f.cur.value, new: f.n1.value } });
+        toast("✓ Password changed"); ME.default_password = false; const b = $("#defpw"); if (b) b.remove(); return true; } });
+  }
+
+  // ---------------------------------------------------------------- super admin: companies
+  const money = (sym, v) => sym + Number(v || 0).toLocaleString();
+  const CO_ST = (c) => c.status === "suspended" ? pill("red", "Suspended") : c.paid ? pill("green", "Active") : c.awaiting_payment ? pill("amber", "Bank transfer to confirm") : pill("amber", "Payment due");
+  async function viewCompanies() {
+    const r = await api("/companies");
+    const T = r.totals, sym = r.symbol;
+    const st = { f: "", q: "" };
+    const maxN = Math.max(1, ...r.signups.map((x) => x.n));
+    view().innerHTML = `<div class="topbar"><div><div class="eyebrow">Super admin</div><h1>Companies</h1><div class="purpose">Every company that registered: plan, payment, websites and what they do in iSigma.</div></div>
+        <div class="row"><button class="btn primary" id="coadd">${svg("plus", "ic")} Add a company</button></div></div>
+      <div class="ad-stats" style="margin-top:0">
+        <div class="ad-stat"><span class="label">Registered</span><b>${T.companies}</b><small>${T.new_30d} new in 30 days</small></div>
+        <div class="ad-stat good"><span class="label">Active (paid)</span><b>${T.active}</b><small>${T.pending} waiting for payment</small></div>
+        <div class="ad-stat"><span class="label">Revenue</span><b>${money(sym, T.revenue)}</b><small>${money(sym, T.revenue_30d)} in the last 30 days</small></div>
+        <div class="ad-stat"><span class="label">Websites</span><b>${T.sites}</b><small>of companies · ${T.own_sites} your own</small></div></div>
+      <div class="grid g-main" style="margin-top:16px;align-items:start">
+        <div class="card"><div class="row between"><h2>Sign-ups, last 30 days</h2><span class="small mut">${(() => { const n = r.signups.reduce((a, x) => a + x.n, 0); return n + (n === 1 ? " company" : " companies"); })()}</span></div>
+          <div class="co-bars">${r.signups.map((x) => `<i style="height:${Math.max(3, (x.n / maxN) * 100)}%" class="${x.n ? "on" : ""}" data-tip="${esc(x.day)}: ${x.n} sign-up${x.n === 1 ? "" : "s"}"></i>`).join("")}</div></div>
+        <div class="card"><h2>Plans</h2>${Object.entries(r.plans).map(([k, n]) => `<div class="checkrow"><span><b>${esc(k[0].toUpperCase() + k.slice(1))}</b></span><span class="row" style="gap:10px"><span class="co-meter"><i style="width:${T.companies ? (n / T.companies) * 100 : 0}%"></i></span><b>${n}</b></span></div>`).join("")}</div></div>
+      <div class="card" style="margin-top:16px"><div class="row between"><div class="filters" style="margin:0">${[["", "All"], ["active", "Active"], ["due", "Payment due"], ["suspended", "Suspended"]].map(([k, l]) => `<button data-cf="${k}" class="${k ? "" : "on"}">${l}</button>`).join("")}</div>
+          <input type="text" id="coq" placeholder="Search companies…" style="max-width:240px"></div>
+        <div id="colist" style="margin-top:12px"></div></div>`;
+    const draw = () => {
+      const rows = r.companies.filter((c) => (!st.f || (st.f === "active" ? c.paid : st.f === "suspended" ? c.status === "suspended" : !c.paid && c.status !== "suspended"))
+        && (!st.q || (c.name + " " + (c.email || "")).toLowerCase().includes(st.q)));
+      $("#colist").innerHTML = rows.length ? `<table class="t"><thead><tr><th>Company</th><th>Plan</th><th>Status</th><th>Websites</th><th>Activity (30 days)</th><th>Last sign-in</th><th></th></tr></thead><tbody>${rows.map((c) => `<tr>
+          <td><a href="#/company/${c.id}"><b>${esc(c.name)}</b></a><div class="tiny mut">${esc(c.admin.email || c.email || "")} · joined ${date(c.created)}</div></td>
+          <td>${esc(c.plan_name || c.plan)}<div class="tiny mut">${money(sym, c.revenue)} paid</div></td><td>${CO_ST(c)}${c.paid ? `<div class="tiny mut">until ${date(c.paid_until)}</div>` : ""}</td>
+          <td><b>${c.sites}</b>${c.site_limit ? `<span class="mut small"> / ${c.site_limit}</span>` : ""}${c.avg_score != null ? `<div class="tiny">${gbadge(gradeOf(c.avg_score), "sm")} avg ${c.avg_score}</div>` : ""}</td>
+          <td class="small">${c.scans_30d} checks · ${c.verified_30d} fixes${c.approvals ? ` · <span class="c-mid">${c.approvals} waiting</span>` : ""}</td>
+          <td class="small">${c.admin.last_login ? ago(c.admin.last_login) : '<span class="mut">never</span>'}</td>
+          <td style="text-align:right"><a class="btn sm" href="#/company/${c.id}">Open</a></td></tr>`).join("")}</tbody></table>`
+        : `<div class="empty">${r.companies.length ? "No company matches." : "No company has registered yet. Share your website: companies sign up and pay on the landing page."}</div>`;
+      fitTables($("#colist"));
+    };
+    $$("[data-cf]").forEach((b) => (b.onclick = () => { st.f = b.dataset.cf; $$("[data-cf]").forEach((x) => x.classList.toggle("on", x === b)); draw(); }));
+    $("#coq").oninput = (e) => { st.q = e.target.value.toLowerCase(); draw(); };
+    $("#coadd").onclick = () => addCompany();
+    draw();
+  }
+  async function addCompany() {
+    const P = await api("/public/plans");
+    formModal({ title: "Add a company", icon: "🏢", ok: "Add company",
+      html: `<div class="field"><label>Company name</label><input type="text" name="company"></div>
+        <div class="grid g2"><div class="field"><label>Admin name</label><input type="text" name="name"></div><div class="field"><label>Phone</label><input type="text" name="phone"></div></div>
+        <div class="field"><label>Admin email (their login)</label><input type="text" name="email"></div>
+        <div class="field"><label>Starting password (they can change it)</label><input type="text" name="password" value="${Math.random().toString(36).slice(2, 8)}-${Math.random().toString(36).slice(2, 8)}"></div>
+        <div class="field"><label>Plan</label><select name="plan">${Object.entries(P.plans).map(([k, v]) => `<option value="${k}" ${v.popular ? "selected" : ""}>${esc(v.name)} · ${P.symbol}${v.price.toLocaleString()}/month</option>`).join("")}</select></div>
+        <label class="row small"><input type="checkbox" name="active" checked> Active now (paid by invoice or a free trial)</label>`,
+      onOk: async (f) => { const c = await api("/companies", { body: { company: f.company.value, name: f.name.value, phone: f.phone.value, email: f.email.value, password: f.password.value, plan: f.plan.value, active: f.active.checked } });
+        toast(`✓ ${c.name} added. Send them the login: ${f.email.value} / ${f.password.value}`, 12000, "ok"); viewCompanies(); return true; } });
+  }
+  async function viewCompany(id) {
+    const r = await api("/companies/" + id), c = r.company;
+    const sym = (await api("/public/plans")).symbol;
+    view().innerHTML = `<div class="topbar"><div><div class="eyebrow"><a href="#/companies">Companies</a></div><h1>${esc(c.name)}</h1><div class="purpose">${esc(c.admin.name || "")} · ${esc(c.admin.email || c.email || "")}${c.phone ? " · " + esc(c.phone) : ""}</div></div>
+        <div class="row">${CO_ST(c)}${!c.paid || c.awaiting_payment ? '<button class="btn primary" data-co="mark_paid">Mark payment received</button>' : ""}
+          ${c.status === "suspended" ? '<button class="btn" data-co="reactivate">Reactivate</button>' : '<button class="btn danger" data-co="suspend">Suspend</button>'}</div></div>
+      <div class="ad-stats" style="margin-top:0">
+        <div class="ad-stat"><span class="label">Plan</span><b>${esc(c.plan_name)}</b><small>${c.paid ? "paid until " + new Date(c.paid_until * 1000).toLocaleDateString() : "payment due"}</small></div>
+        <div class="ad-stat"><span class="label">Websites</span><b>${c.sites}${c.site_limit ? `<small style="font-size:14px"> / ${c.site_limit}</small>` : ""}</b><small>${c.avg_score != null ? "average score " + c.avg_score : "no checks yet"}</small></div>
+        <div class="ad-stat"><span class="label">Activity, 30 days</span><b>${c.scans_30d}</b><small>health checks · ${c.verified_30d} verified fixes</small></div>
+        <div class="ad-stat"><span class="label">Paid in total</span><b>${money(sym, c.revenue)}</b><small>last sign-in ${c.admin.last_login ? ago(c.admin.last_login) : "never"}</small></div></div>
+      <div class="grid g-main" style="margin-top:16px;align-items:start">
+        <div class="stack"><div class="card"><h2>Websites</h2>${r.sites.length ? `<table class="t"><thead><tr><th>Site</th><th>Grade</th><th>Last check</th><th></th></tr></thead><tbody>${r.sites.map((x) => `<tr><td><b>${esc(x.name)}</b><div class="tiny mut">${esc(x.url)}</div></td>
+            <td>${x.last_score != null ? gbadge(gradeOf(x.last_score), "sm") + " " + x.last_score : "–"}</td><td class="small">${ago(x.last_scan)}</td><td style="text-align:right"><a class="btn sm" href="#/site/${x.id}">Open</a></td></tr>`).join("")}</tbody></table>` : '<div class="empty">No websites added yet.</div>'}</div>
+          <div class="card"><h2>Payments</h2>${r.payments.length ? `<table class="t"><thead><tr><th>Date</th><th>Amount</th><th>Method</th><th>Status</th></tr></thead><tbody>${r.payments.map((p) => `<tr><td class="small">${date(p.created)}</td><td>${money(sym, p.amount)}</td><td class="small">${esc(p.provider)}</td>
+            <td>${p.status === "paid" ? pill("green", "Paid") : p.status === "awaiting_confirmation" ? pill("amber", "To confirm") : pill("", p.status)}<div class="tiny mut">${esc(p.note || "")}</div></td></tr>`).join("")}</tbody></table>` : '<div class="empty">No payments yet.</div>'}</div></div>
+        <div class="card"><h2>Activity</h2><div class="log" style="margin-top:8px">${r.events.map((e) => `<div><span class="t">${date(e.created)} ${time(e.created)}</span><span class="${esc(e.kind)}">${esc(e.msg)}</span></div>`).join("") || '<div class="mut">Nothing yet.</div>'}</div></div></div>`;
+    fitTables(view());
+    $$("[data-co]").forEach((b) => (b.onclick = async () => {
+      if (b.dataset.co === "suspend" && !(await confirmBox("Suspend this company?", "Their admin cannot sign in to the dashboard until you reactivate them. Their sites and history are kept.", "Suspend", true))) return;
+      act(b, async () => { await api("/companies/" + id, { method: "PATCH", body: { action: b.dataset.co } }); toast("✓ Saved"); viewCompany(id); });
+    }));
+  }
+
   // ---------------------------------------------------------------- site workspace
-  // Grouped: act (overview, fix, proof) · inspect (findings by area) · deliver (reports) · set up
-  const TABS = [["overview", "Overview", "grid"], ["approvals", "Fix center", "wrench"], ["fixes", "Fixes & receipts", "receipt"], "|",
-    ["report", "Health report", "chart"], ["security", "Security & malware", "shield"], ["database", "Database", "db"], ["updates", "Plugins & updates", "box"], ["monitor", "Monitoring", "pulse"], "|",
-    ["reports", "Reports", "file"], "|", ["connect", "Connect WordPress", "plug"], ["settings", "Settings", "gear"]].map((t) => t);
-  const TAB_LIST = TABS.filter((t) => t !== "|");
+  // A site's sections, grouped by what the user wants to do. [key, label, icon, purpose]
+  const SECTIONS = [
+    ["Act", [["overview", "Overview", "grid", "Health at a glance, what needs you, what the agent did"],
+             ["approvals", "Fix center", "wrench", "Preview and approve what the agent fixes"],
+             ["fixes", "Fixes & receipts", "receipt", "Every change with proof, and one-click undo"]]],
+    ["Inspect", [["report", "Health report", "chart", "A–F grades and every issue, by area"],
+                 ["security", "Security & malware", "shield", "Malware scan, firewall, logins, restore points"],
+                 ["database", "Database", "db", "Clean-up and speed for the database"],
+                 ["updates", "Plugins & updates", "box", "Updates, unused and risky plugins"],
+                 ["monitor", "Monitoring", "pulse", "Uptime, key-page checks and alerts"]]],
+    ["Share", [["schedule", "Scheduled reports", "calendar", "Email the health report daily, weekly or monthly"],
+               ["reports", "Reports", "file", "PDF health and monthly care reports"]]],
+    ["Set up", [["connect", "Connect WordPress", "plug", "The Connector plugin and its key"],
+                ["settings", "Settings", "gear", "Name, autonomy, key pages, schedule"]]],
+  ];
+  const TAB_LIST = SECTIONS.flatMap(([, items]) => items);
+  // Simple mode keeps the sections a site owner needs; Developer mode shows all of them.
+  const SIMPLE_TABS = ["overview", "report", "approvals", "schedule", "monitor", "reports", "connect", "settings"];
+  const tabVisible = (k, cur) => DEV() || SIMPLE_TABS.includes(k) || k === cur;
+  const TABS = TAB_LIST;
   async function viewSite(id, tab) {
     const d = await api("/sites/" + id);
     const s = d.site;
     CHAT.site = s;
     const running = d.running_scan;
     const busy = running || d.fixes.some((f) => ["running", "queued"].includes(f.status));
-    const head = `<div class="topbar"><div class="site-head"><div class="fav">${s.last_score != null ? gradeOf(s.last_score) : esc((s.name || "?")[0])}</div><div><h1>${esc(s.name)}</h1><div class="sub">
-        ${s.connector.connected ? `<span class="pill green"><span class="dot g"></span>${s.autonomy === "autopilot" ? "Protected · Autopilot" : "Connected"} · last check ${ago(s.last_check || s.last_scan)}</span>` : `<span class="pill amber">Outside scan only · connect WordPress to enable fixes</span>`}
-        <a class="small" href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.url)} ↗</a></div></div></div>
-      <div class="row"><button class="btn primary" id="scanbtn" ${running ? "disabled" : ""}>${running ? '<span class="spin"></span> Checking…' : "Run health check"}</button>
-        ${d.scan ? `<a class="btn" href="#/site/${id}/report">View report</a>` : ""}</div></div>
-      <nav class="tabs">${TABS.map((t) => t === "|" ? '<span class="tsep"></span>' : `<a class="${tab === t[0] ? "on" : ""}" href="#/site/${id}/${t[0]}">${svg(t[2])}${t[1]}${t[0] === "approvals" && d.approvals.length ? `<span class="count">${d.approvals.length}</span>` : ""}</a>`).join("")}</nav>`;
+    let sec = TAB_LIST.find((t) => t[0] === tab) || TAB_LIST[0];
+    if (sec[0] === "connect" && !usesConnector(s)) sec = ["connect", "How it's checked", "link", "Checked by its link: what every health check covers for this site"];
+    touchRecent(id);
+    const sum = SITES.find((x) => x.id === id) || {};
+    const badge = (k) => k === "approvals" && d.approvals.length ? `<span class="count">${d.approvals.length}</span>`
+      : k === "approvals" && busy ? '<span class="spin"></span>'
+      : k === "monitor" && sum.incidents_open ? `<span class="count red">${sum.incidents_open}</span>`
+      : k === "connect" && usesConnector(s) && !s.connector.connected ? '<span class="flag">!</span>'
+      : k === "connect" && pluginOutdated(s.connector) ? '<span class="flag">↑</span>' : "";
+    const siteNav = `<aside class="site-nav" aria-label="${esc(s.name)} sections">${SECTIONS.map(([g, items]) => [g, items.filter(([k]) => tabVisible(k, tab))]).filter(([, items]) => items.length).map(([g, items]) => `<div class="sn-label">${g}</div>${items.map(([k, l, ic, why]) =>
+      `<a class="${tab === k ? "on" : ""}" href="#/site/${id}/${k}" title="${esc(why)}">${svg(ic)}<span>${k === "connect" && !usesConnector(s) ? "How it's checked" : l}</span>${badge(k)}</a>`).join("")}`).join("")}
+      ${DEV() ? "" : `<button class="sn-more" id="snDev" title="Developer mode adds security, database and plugin sections">${svg("code")}<span>More sections in Developer mode</span></button>`}</aside>`;
+    const switcher = `<div class="switch"><button class="switch-btn" id="swBtn" aria-expanded="false"><span class="grade g-${gradeOf(s.last_score)}">${gradeOf(s.last_score)}</span>
+        <span class="t"><b>${esc(s.name)}</b><small>${esc(s.url.replace(/^https?:\/\//, ""))}</small></span><span class="chev">⌄</span></button>
+      <div class="switch-pop" id="swPop"><div class="pin">${svg("search", "")}<input type="text" id="swQ" placeholder="Find a site (${SITES.length})…" autocomplete="off"></div><div class="list" id="swList"></div>
+        <a class="all" href="#/sites">See all sites →</a></div></div>`;
+    const head = `<div class="site-top">${switcher}<div class="row"><button class="btn primary" id="scanbtn" ${running ? "disabled" : ""}>${running ? '<span class="spin"></span> Checking…' : "Run health check"}</button>
+        ${d.scan ? `<a class="btn" href="#/site/${id}/report">View report</a>` : ""}<a class="btn ghost" href="${esc(s.url)}" target="_blank" rel="noopener">Open site ↗</a></div></div>
+      <div class="topbar"><div class="site-head"><div class="fav">${svg(sec[2])}</div><div><h1>${esc(sec[1])}</h1><div class="purpose">${esc(sec[3])}</div><div class="sub">
+        ${s.connector.connected ? `<span class="pill green"><span class="dot g"></span>${s.autonomy === "autopilot" ? "Protected · Autopilot" : "Connected"} · last check ${ago(s.last_check || s.last_scan)}</span>` : !usesConnector(s) ? `<span class="pill blue">${esc(((META.platforms || {})[platOf(s)] || {}).label || "Website")} · checked by link · last check ${ago(s.last_scan)}</span>`
+          : s.check_mode === "link" ? `<span class="pill blue">WordPress · checked by link · Connector optional</span>` : `<span class="pill amber">Outside scan only · connect WordPress to enable fixes</span>`}
+        </div></div></div></div>
+      <label class="msec">Section <select id="msec">${SECTIONS.map(([g, items]) => `<optgroup label="${g}">${items.filter(([k]) => tabVisible(k, tab)).map(([k, l]) => `<option value="${k}" ${k === tab ? "selected" : ""}>${l}${k === "approvals" && d.approvals.length ? ` (${d.approvals.length})` : ""}</option>`).join("")}</optgroup>`).join("")}</select></label>`;
     let body = "";
-    if (tab === "overview") body = siteOverview(d);
+    if (tab === "overview") body = DEV() ? siteOverview(d) : adminOverview(d, running);
     else if (tab === "report") body = d.scan ? '<div id="rep"></div>' : running ? '<div id="prog"></div>' : '<div class="empty">No health check yet.</div>';
     else if (tab === "approvals") body = approvalsTab(d);
     else if (tab === "security") body = '<div id="sec"><div class="empty"><span class="spin"></span> Loading the security center…</div></div>';
@@ -750,10 +1685,13 @@
     else if (tab === "connect") body = connectTab(d);
     else if (tab === "settings") body = settingsTab(d);
     else if (tab === "reports") body = '<div id="reps"><div class="empty"><span class="spin"></span></div></div>';
+    else if (tab === "schedule") body = '<div id="sch"><div class="empty"><span class="spin"></span> Loading the schedule…</div></div>';
     const pv = pluginOutdated(s.connector)
       ? `<div class="notice warn" style="margin-bottom:16px"><b>Update the iSigma Connector</b> on this site (installed ${esc(s.connector.plugin_version)}, latest ${esc(H.latest_plugin)}) to enable the malware scan, firewall, previews and the wp-admin widget.
          <a href="/api/download/connector.zip">Download the new zip</a>, then in WordPress → Plugins → Add New → Upload, choose <b>Replace current with uploaded</b>.</div>` : "";
-    view().innerHTML = head + pv + (running && tab !== "report" ? `<div class="notice" style="margin-bottom:16px"><span class="spin"></span> Health check running: ${esc(running.step)} (${running.progress || 0}%)</div>` : "") + body;
+    view().innerHTML = `<div class="site-layout">${siteNav}<div class="site-main">${head}${pv}${running && tab !== "report" ? `<div class="notice" style="margin-bottom:16px"><span class="spin"></span> Health check running: ${esc(running.step)} (${running.progress || 0}%)</div>` : ""}${body}</div></div>`;
+    bindSwitcher(id, tab);
+    $("#msec").onchange = (e) => (location.hash = `#/site/${id}/${e.target.value}`);
     $("#scanbtn").onclick = (e) => act(e.target, async () => { await api(`/sites/${id}/scan`, { body: {} }); toast("Health check started"); viewSite(id, tab); });
     if (tab === "report" && d.scan) renderReport(d.scan, s, $("#rep"));
     if (tab === "report" && !d.scan && running) renderProgress(running, $("#prog"));
@@ -762,11 +1700,81 @@
     // Tabs that load more data: never leave a spinner forever, show what went wrong instead.
     const fail = (sel) => (e) => { const el = $(sel); if (el) el.innerHTML = `<div class="notice bad">${esc(e.message)}</div>`; };
     if (tab === "reports") reportsTab(d).catch(fail("#reps"));
+    if (tab === "schedule") scheduleTab(d).catch(fail("#sch"));
+    if ($("#snDev")) $("#snDev").onclick = () => setMode("dev");
+    if (tab === "overview" && !DEV()) bindAdminOverview(d);
     if (tab === "security") securityTab(d).catch(fail("#sec"));
     if (tab === "database") databaseTab(d).catch(fail("#dbt"));
     if (tab === "approvals") bindFixCenter(d);
     if (tab === "monitor") bindMonitor(d);
     if (busy) POLL = setTimeout(() => { if ((location.hash || "").startsWith("#/site/" + id) && !$(".modal-bg")) viewSite(id, tab); }, running ? 2500 : 2500);
+  }
+
+  // Admin mode: a friendly, plain-language summary (no "risk" or "critical" wording). The PDF and Developer mode keep the full text.
+  const FRIENDLY_AREA = { performance: "making the page load faster", security: "tightening a few security settings", updates: "updating old software on the site",
+    seo: "helping Google find and show your pages", accessibility: "making the site easier for everyone to use", ui: "fixing parts of the page that don't work",
+    email: "making sure your emails reach the inbox", malware: "cleaning up something harmful on the site" };
+  function friendlySay(scan) {
+    const real = scan.findings.filter((f) => f.severity !== "info" && !f.resolution);
+    const g = (scan.grades && scan.grades.grade && scan.grades.grade.letter) || gradeOf(scan.score.overall);
+    const n = real.length, soon = real.filter((f) => f.priority === "P1" || f.priority === "P2").length;
+    const things = (k) => `${k} thing${k === 1 ? "" : "s"}`;
+    const start = real.length ? ` A good place to start: ${FRIENDLY_AREA[real[0].category] || "the first item in the list below"}.` : "";
+    if (!n) return { title: "Your website is in great shape 🎉", text: "We checked everything and found nothing to improve. We'll keep an eye on it for you." };
+    if (g === "A") return { title: "Your website is in great shape", text: `Everything important works well. We found ${things(n)} that could make it even better.${start}` };
+    if (g === "B") return { title: "Your website is doing well", text: `It works fine for your visitors. We found ${things(n)} that would make it better.${start}` };
+    if (g === "C") return { title: "Your website works, with room to improve", text: `Visitors can use it, and a few changes would make it faster and smoother. We found ${things(n)} to improve.${start}` };
+    return { title: "Your website needs a little care", text: `It works, but ${soon ? things(soon) + " should be looked at soon" : "some changes would really help"} to keep visitors happy. We found ${things(n)} in total.${start}` };
+  }
+  // ---------------------------------------------------------------- Admin overview: one calm page with what matters
+  function adminOverview(d, running) {
+    const s = d.site, sc = d.scan, G = (sc && sc.grades) || {}, sp = G.speed || {};
+    if (!sc) return `<div class="card ad-empty">${svg("chart", "")}<h2>${running ? "The first health check is running…" : "Let's check this site"}</h2>
+      <p class="mut">${running ? "It takes about a minute. The results appear here." : "One click checks security, speed, broken parts, search and email, and grades the site A–F."}</p>
+      ${running ? '<span class="spin"></span>' : '<button class="btn primary" id="adFirst">Run the first health check</button>'}</div>`;
+    if (sc.reachable === false) return `<div class="card ad-empty">${svg("shield", "")}<h2>The last check could not reach the site</h2><p class="mut">${esc((sc.findings[0] || {}).detail || "")}</p><button class="btn primary" id="adFirst">Try again</button></div>`;
+    const n = sc.narrative || {}, score = sc.score.overall, letter = G.grade ? G.grade.letter : gradeOf(score);
+    const real = sc.findings.filter((f) => f.severity !== "info" && !f.resolution);
+    const urgent = real.filter((f) => f.priority === "P1" || f.priority === "P2").length;
+    const sch = s.report_schedule && s.report_schedule.enabled ? s.report_schedule : null;
+    const fixed = d.fixes.filter((f) => f.status === "verified").slice(0, 4);
+    const delta = s.first_score != null && score != null ? score - s.first_score : null;
+    const cats = Object.entries(sc.score.categories).filter(([k, c]) => !(G.checklist && G.checklist[k] && G.checklist[k].total === 0 && !c.count));
+    const stat = (cls, label, big, sub, href) => `<a class="ad-stat ${cls}" href="${href}"><span class="label">${label}</span><b>${big}</b><small>${sub}</small></a>`;
+    return `
+      <div class="card ad-hero ad-${letter}">
+        <div class="ad-grade">${gbadge(letter, "xl")}<div><b>${score}<small>/100</small></b><span>${esc(G.grade ? G.grade.label : "")}</span></div></div>
+        <div class="ad-say">${(() => { const fs = friendlySay(sc); return `<h2>${esc(fs.title)}</h2><p>${esc(fs.text)}</p>`; })()}
+          <div class="ad-meta"><span>${svg("tick", "")} Checked ${ago(sc.started || sc.created)}</span>${sch ? `<span>${svg("calendar", "")} Next email report ${whenText(new Date(sch.next_run * 1000))}</span>` : ""}
+            ${d.uptime != null ? `<span>${svg("pulse", "")} Online ${d.uptime}% this month</span>` : ""}</div></div></div>
+      <div class="ad-stats">
+        ${stat(scoreCls(score), "Health", letter + " · " + score, delta ? (delta > 0 ? `▲ ${delta} since you joined` : `▼ ${-delta} since you joined`) : "A–F grade of the whole site", `#/site/${s.id}/report`)}
+        ${stat(sp.available ? scoreCls(sp.score) : "", "Speed", sp.available ? `${sp.grade.letter} · ${sp.performance}%` : "–", sp.available ? `Loads in ${fmtMs((sp.metrics.find((m) => m.key === "lcp") || {}).value)} on phones` : "Measured by the real-browser test", `#/site/${s.id}/report`)}
+        ${stat(urgent ? "bad" : real.length ? "mid" : "good", "To improve", real.length, urgent ? `${urgent} worth doing soon` : real.length ? "Nothing urgent" : "All good 🎉", `#/site/${s.id}/report`)}
+        ${stat(d.uptime == null ? "" : d.uptime >= 99.5 ? "good" : d.uptime >= 97 ? "mid" : "bad", "Online", d.uptime != null ? d.uptime + "%" : "–", d.uptime != null ? "Last 30 days" : "Monitoring starts soon", `#/site/${s.id}/monitor`)}
+      </div>
+      <div class="ad-areas">${cats.map(([k, c]) => `<a href="#/site/${s.id}/report" class="ad-area" data-tip="${esc(CAT[k] + ": " + (c.count ? c.count + " problem" + (c.count > 1 ? "s" : "") : "no problems"))}">${gbadge(gradeOf(c.score), "sm")}<span>${esc(CAT[k])}</span></a>`).join("")}</div>
+      <div class="grid g-main ad-main">
+        <div class="card"><div class="row between"><h2>What to do next</h2>${real.length > 3 ? `<a class="small" href="#/site/${s.id}/report">See all ${real.length} →</a>` : ""}</div>
+          ${d.approvals.length ? `<div class="ad-wait"><b>${d.approvals.length} fix${d.approvals.length > 1 ? "es are" : " is"} ready for your OK</b>${d.approvals.slice(0, 2).map(decisionCard).join("")}
+            ${d.approvals.length > 2 ? `<a class="small" href="#/site/${s.id}/approvals">See all ${d.approvals.length} →</a>` : ""}</div>` : ""}
+          ${real.slice(0, 3).map((f, i) => simpleIssue(f, s, i === 0 && !d.approvals.length, notWP(sc, s))).join("") || '<div class="empty">Nothing to do. Your site is in great shape 🎉</div>'}</div>
+        <div class="stack">
+          <div class="card ad-actions"><h2>Quick actions</h2>
+            <a href="#/site/${s.id}/report">${svg("chart")}<span><b>See the full report</b><small>Grades, speed and every problem</small></span></a>
+            <a href="${link(`/api/scans/${sc.id}/report.pdf?download=1`)}">${svg("file")}<span><b>Download the PDF</b><small>Ready to share with a client</small></span></a>
+            <a href="#" id="mailnow">${svg("mail")}<span><b>Email the report now</b><small>Runs a fresh check first</small></span></a>
+            <a href="#/site/${s.id}/schedule">${svg("calendar")}<span><b>${sch ? "Change the email schedule" : "Email it every week"}</b><small>${sch ? esc(sch.emails.join(", ")) : "Daily, weekly or monthly"}</small></span></a></div>
+          <div class="card"><h2>Recently fixed</h2>${fixed.length ? fixed.map((f) => `<div class="ad-fixed">${svg("tick", "")}<span>${esc(f.change || f.title)}<small>${date(f.created)}</small></span></div>`).join("")
+            : `<p class="small mut" style="margin:6px 0 0">${s.connector.connected ? "Fixes you approve appear here, each one tested and reversible." : usesConnector(s) ? `Connect WordPress and iSigma fixes the safe problems for you. <a href="#/site/${s.id}/connect">Connect →</a>` : "Your developer fixes these: the full report says exactly what to change."}</p>`}</div>
+        </div></div>`;
+  }
+  function bindAdminOverview(d) {
+    const s = d.site, el = $(".site-main");
+    if ($("#adFirst")) $("#adFirst").onclick = (e) => act(e.target, async () => { await api(`/sites/${s.id}/scan`, { body: {} }); toast("Health check started"); viewSite(s.id, "overview"); });
+    if ($("#mailnow")) $("#mailnow").onclick = (e) => { e.preventDefault(); quickSend(s); };
+    bindFixButtons(el, s);
+    $$("[data-devmode]", el).forEach((b) => (b.onclick = (e) => { e.preventDefault(); setMode("dev"); }));
   }
 
   function siteOverview(d) {
@@ -776,19 +1784,28 @@
     const maxL = Math.max(5000, ...hist.map((h) => h.lcp));
     const cells = d.checks_24h.slice(-24);
     const fixedMonth = d.fixes.filter((f) => f.created > Date.now() / 1000 - 31 * 86400);
-    const steps = [
+    const linkOnly = !usesConnector(s) || (s.check_mode === "link" && !s.connector.connected);
+    const steps = linkOnly ? [
+      [!!sc, "Run the first health check", "Find what is wrong, graded A–F", `#/site/${s.id}/report`],
+      [!!platOf(s), "Confirm the platform", "WordPress, JavaScript app, PHP, CMS, hosted builder…: the checks follow it", `#/site/${s.id}/settings`],
+      [(s.key_pages || []).length > 0, "Add your key pages", "Contact, booking, shop or checkout pages: checked every few minutes", `#/site/${s.id}/settings`],
+      [!!(s.alert_email || s.alert_webhook), "Turn on alerts", "Email or Slack / Discord when the site goes down or breaks", `#/site/${s.id}/monitor`],
+      [!!(s.report_schedule && s.report_schedule.enabled), "Schedule email reports", "The PDF health report in your inbox every week or month", `#/site/${s.id}/schedule`],
+      ...(usesConnector(s) ? [[!!s.connector.connected, "Optional: install the Connector", "Adds the inside view and fixes with restore points", `#/site/${s.id}/connect`]] : []),
+    ] : [
       [!!sc, "Run the first health check", "Find what is wrong, graded A–F", `#/site/${s.id}/report`],
       [!!s.connector.connected, "Connect WordPress", "Install the free iSigma Connector and paste the Site Key", `#/site/${s.id}/connect`],
       [s.connector.writes_allowed === true, "Allow fixes in WordPress", "WP Admin → Settings → iSigma Connector → Allow iSigma to apply fixes", `#/site/${s.id}/connect`],
       [!!s.connector.connected && !pluginOutdated(s.connector), "Keep the Connector up to date", `Version ${H.latest_plugin || ""} writes design fixes into Elementor and Additional CSS`, `#/site/${s.id}/connect`],
       [d.fixes.some((f) => f.status === "verified"), "Approve your first fix", "Preview it, approve it, watch it get verified", `#/site/${s.id}/approvals`],
+      [!!(s.report_schedule && s.report_schedule.enabled), "Schedule email reports", "The PDF health report in your inbox every week or month", `#/site/${s.id}/schedule`],
     ];
     const doneN = steps.filter((x) => x[0]).length;
     const onboarding = doneN < steps.length ? `<div class="card onboard"><div class="ob-ring" style="--p:${(doneN / steps.length) * 100}"><b>${doneN}/${steps.length}</b></div>
-      <div style="min-width:0"><h2>Get ${esc(s.name)} fully protected</h2><p class="mut small" style="margin:4px 0 12px">Finish these steps and the agent can fix issues inside WordPress for you.</p>
+      <div style="min-width:0"><h2>Get ${esc(s.name)} fully protected</h2><p class="mut small" style="margin:4px 0 12px">${linkOnly ? "Finish these steps to get the most out of the health checks and the 24/7 monitoring." : "Finish these steps and the agent can fix issues inside WordPress for you."}</p>
       <div class="ob-steps">${steps.map(([ok, t, sub, href], i) => `<a class="ob ${ok ? "done" : i === steps.findIndex((x) => !x[0]) ? "next" : ""}" href="${href}"><i>${ok ? "✓" : i + 1}</i><span><b>${t}</b><small>${esc(sub)}</small></span></a>`).join("")}</div></div></div>` : "";
     return `${onboarding}
-      ${!s.connector.connected ? `<div class="notice warn" style="margin-bottom:16px"><b>Connect WordPress to let the agent fix things.</b> Right now iSigma can only look from the outside. <a href="#/site/${s.id}/connect">Connect in 2 minutes →</a></div>` : ""}
+      ${!s.connector.connected && !onboarding ? `<div class="notice warn" style="margin-bottom:16px"><b>Connect WordPress to let the agent fix things.</b> Right now iSigma can only look from the outside. <a href="#/site/${s.id}/connect">Connect in 2 minutes →</a></div>` : ""}
       <div class="grid g4">
         <div class="card stat"><div class="row between"><div class="label">Health score</div>${now != null ? gbadge(gradeOf(now), "sm") : ""}</div><div class="big">${now ?? "–"}<small> / 100</small></div>
           <div class="small ${now != null && first != null && now >= first ? "c-good" : "mut"}">${now != null && first != null ? (now - first > 0 ? `Up ${now - first} since you joined` : now === first ? "First check" : `Down ${first - now} since you joined`) : "Run a check"}</div></div>
@@ -813,7 +1830,7 @@
         ${fixedMonth.length ? `<table class="t" style="margin-top:12px"><thead><tr><th>Date</th><th>What we did</th><th>Result</th><th>Proof</th></tr></thead><tbody>
           ${fixedMonth.slice(0, 12).map((f) => `<tr><td>${date(f.created)}</td><td>${esc(f.change)}</td><td>${statusPill(f.status)} <span class="mut small">${f.duration ? f.duration + " s" : ""}</span></td><td><a href="#/fix/${f.id}">Receipt</a></td></tr>`).join("")}</tbody></table>`
           : '<div class="empty">No fixes yet this month.</div>'}</div>
-      <div class="card" style="margin-top:16px"><h2>Agent activity</h2><div class="log" style="margin-top:8px">${d.events.slice(0, 14).map((e) => `<div><span class="t">${date(e.created)} ${time(e.created)}</span><span class="${esc(e.kind)}">${esc(e.msg)}${e.fix_id ? ` · <a href="#/fix/${e.fix_id}">receipt</a>` : ""}</span></div>`).join("") || '<div class="mut">Nothing yet.</div>'}</div></div>`;
+      ${!DEV() ? "" : `<div class="card" style="margin-top:16px"><h2>Agent activity</h2><div class="log" style="margin-top:8px">${d.events.slice(0, 14).map((e) => `<div><span class="t">${date(e.created)} ${time(e.created)}</span><span class="${esc(e.kind)}">${esc(e.msg)}${e.fix_id ? ` · <a href="#/fix/${e.fix_id}">receipt</a>` : ""}</span></div>`).join("") || '<div class="mut">Nothing yet.</div>'}</div></div>`}`;
   }
 
   function decisionCard(f) {
@@ -997,7 +2014,7 @@
       <div class="grid g-main" style="margin-top:16px">
         <div class="card"><div class="row between"><h2>Malware scan</h2><button class="btn primary" id="mscan" ${ms.status === "running" ? "disabled" : ""}>${ms.status === "running" ? '<span class="spin"></span> Scanning…' : "Scan for malware now"}</button></div>
           <p class="mut small">Outside: injected scripts, crypto miners, hidden spam links and iframes, cloaking for Google, redirects, blacklists.
-          ${r.connected ? "Inside: WordPress core and plugin files vs official checksums, web-shell and backdoor signatures, PHP in uploads, hijacked site address, injected database scripts." : ""}</p>
+          ${r.connected ? "Inside: WordPress core and plugin files vs official checksums; wp-config.php, .htaccess and .user.ini; web shells, @include and image-include backdoors, droppers and goto obfuscation (minified JS and large files included); PHP in uploads; hijacked site address; injected scripts in posts, Elementor / ACF data and settings; hidden or new administrators; suspicious scheduled tasks." : ""}</p>
           ${ms.status === "done" ? `<div class="notice ${ms.clean ? "" : "bad"}" style="margin:10px 0">${ms.clean ? "✓ Last on-demand scan: clean" : `Last on-demand scan found ${ms.findings.length} problems`} · ${ago(ms.finished)}</div>` : ms.status === "error" ? `<div class="notice bad">${esc(ms.error)}</div>` : ""}
           ${(ms.findings || malF).length ? (ms.findings || malF).map((f) => `<div class="fx-row"><span></span><span class="pri ${f.priority}">${f.priority}</span>
               <div class="fx-main"><b>${esc(f.title)}</b><div class="small mut">${esc(f.detail || f.action)}</div></div>
@@ -1013,6 +2030,9 @@
             ${tog("security_headers", "Browser security headers", (st.toggles || []).includes("security_headers"))}
             ${tog("disable_xmlrpc", "XML-RPC off (blocks mass password guessing)", (st.toggles || []).includes("disable_xmlrpc"))}
             ${tog("block_user_enumeration", "Hide usernames", (st.toggles || []).includes("block_user_enumeration"))}
+            ${tog("block_php_uploads", "Stop PHP from running in uploads (backdoors cannot run)", (st.toggles || []).includes("block_php_uploads"))}
+            ${st.firewall ? `<div class="hs-line ${st.firewall_early ? "ok" : ""}">${st.firewall_early ? "Firewall runs before every other plugin (early loader installed)" : "Firewall runs when the Connector loads (early loader could not be written)"}</div>` : ""}
+            ${st.trusted_proxy !== undefined ? `<div class="hs-line ${st.proxy_hint ? "bad" : ""}">Visitor IP for lockouts: ${st.trusted_proxy === "none" ? "direct connection (REMOTE_ADDR)" : esc(String(st.trusted_proxy).replace(/_/g, " ")) + " header"}${st.proxy_hint ? ` · a ${esc(st.proxy_hint.replace(/_/g, " "))} header is present: if the site is behind that proxy, choose it in WP Admin → Settings → iSigma Connector` : ""}${st.ip_allowlist ? ` · iSigma allowlist: ${st.ip_allowlist} entr${st.ip_allowlist > 1 ? "ies" : "y"}` : ""}</div>` : ""}
             <p class="mut small" style="margin:8px 0 0">Each switch runs as a fix: restore point, live checks, automatic rollback.</p></div>
           ${integrationsCard(sc.integrations, r.connected, s)}</div></div>
       ${st.recent && st.recent.length ? `<div class="card" style="margin-top:16px"><h2>Recent blocked requests</h2><table class="t"><thead><tr><th>When</th><th>Type</th><th>IP</th><th>Request</th></tr></thead><tbody>
@@ -1112,6 +2132,7 @@
       <div class="row between" style="margin:16px 0 4px"><span class="small mut">${r.analyzed ? "Analyzed " + ago(r.analyzed) : ""}${keepCtl}</span>
         <button class="btn primary" id="dban" ${r.connected || dc.configured ? "" : "disabled"}>Analyze now</button></div>
 
+      ${bloatReport(r)}
       ${(r.findings || []).length ? `<div class="card" style="margin-top:12px"><h2>Recommended</h2><p class="mut small">Every agent fix opens a preview first, takes a restore point, and is verified on your key pages afterwards. It is rolled back automatically if anything breaks.</p>
         ${r.findings.map(findRow).join("")}</div>` : ok ? `<div class="notice" style="margin-top:12px">✓ The database is in good shape. Nothing to fix right now.</div>` : ""}
 
@@ -1195,7 +2216,7 @@ GRANT SELECT ON performance_schema.* TO 'isigma_ro'@'%';   -- optional: slowest 
       <form id="monf" class="grid g2" style="margin-top:12px">
         <div class="field"><label>Check every</label><select name="monitor_minutes">${[1, 5, 15, 30, 60].map((m) => `<option value="${m}" ${s.monitor_minutes === m ? "selected" : ""}>${m} minute${m > 1 ? "s" : ""}</option>`).join("")}</select></div>
         <div class="field"><label>Keyword that must appear on the home page</label><input type="text" name="keyword" value="${esc(s.keyword || "")}" placeholder="e.g. your business name (detects defacement)"></div>
-        <div class="field"><label>Alert email</label><input type="text" name="alert_email" value="${esc(s.alert_email || "")}" placeholder="you@business.com (needs SMTP in .env)"></div>
+        <div class="field"><label>Alert email</label><input type="text" name="alert_email" value="${esc(s.alert_email || "")}" placeholder="you@business.com (set up email in Scheduled reports)"></div>
         <div class="field"><label>Slack / Discord / Google Chat webhook</label><input type="text" name="alert_webhook" value="${esc(s.alert_webhook || "")}" placeholder="https://hooks.slack.com/services/…"></div>
         <label class="row small"><input type="checkbox" name="status_page" ${s.status_page ? "checked" : ""}> Public status page ${s.status_page ? `<a target="_blank" rel="noopener" href="/status/${s.id}">/status/${s.id} ↗</a>` : ""}</label>
         <div style="text-align:right"><button class="btn primary">Save monitoring settings</button></div></form></div>`;
@@ -1228,6 +2249,23 @@ GRANT SELECT ON performance_schema.* TO 'isigma_ro'@'%';   -- optional: slowest 
 
   function connectTab(d) {
     const s = d.site, c = s.connector;
+    if (!usesConnector(s)) {
+      const P = (META.platforms || {})[platOf(s)] || { label: "website" };
+      return `<div class="grid g-main"><div class="card"><h2>Checked by its link</h2>
+        <p>This site is a <b>${esc(P.label)}</b>. iSigma checks it from the outside, like a visitor, a search engine and an attacker would, so nothing has to be installed.
+        The iSigma Connector plugin only exists for WordPress.</p>
+        <h3 style="margin-top:14px">Every health check covers</h3>
+        <ul class="small"><li>Security: HTTPS and certificate, security headers, exposed files (.env, .git, backups), cookies, secret keys published in the code</li>
+          <li>Speed: real-phone load time, server response, cached vs uncached page build, images, scripts, caching and compression</li>
+          <li>SEO: indexing, titles, descriptions, sitemap, canonical, broken links, missing pages answering 404</li>
+          <li>Accessibility (WCAG), broken parts and JavaScript errors in a real browser, domain and email (SPF, DMARC, DKIM, expiry)</li>
+          <li>Malware and blacklists: injected scripts, spam links, cloaking for Google, Spamhaus and Google Safe Browsing</li></ul>
+        <h3 style="margin-top:10px">Plus, for a ${esc(P.label.toLowerCase())}</h3><p class="small">${esc(PLAT_TEXT[platOf(s)] || PLAT_TEXT.other)}</p>
+        <p class="small mut">Monitoring runs every ${s.monitor_minutes || 15} minutes on your key pages. Wrong platform? <a href="#/site/${s.id}/settings">Change it in Settings</a>.</p></div>
+        <div class="card"><h2>Want a deeper look?</h2><p class="small">For the database (Joomla, Drupal, Magento, PrestaShop, Laravel, custom PHP…) add a <b>read-only</b> MySQL / MariaDB connection in the
+          <a href="#/site/${s.id}/database">Database</a> section: table sizes, bloat, the slowest queries and platform-specific clean-up steps. iSigma never writes to it.</p>
+          <p class="small mut">Fixes on non-WordPress sites are made by your developer: every finding says exactly what to change.</p></div></div>`;
+    }
     return `<div class="grid g-main"><div class="card"><h2>Connect WordPress</h2><p class="mut">The free iSigma Connector plugin lets the agent see inactive plugins and internal settings, and apply fixes with restore points. Every request is signed with your site's key; nothing changes until you allow fixes.</p>
         <div class="connect-steps" style="margin-top:18px">
           <div><div><b>Download the plugin</b><p class="mut small" style="margin:4px 0 8px">A small zip file you upload to WordPress.</p><a class="btn sm primary" href="/api/download/connector.zip">Download isigma-connector.zip</a></div></div>
@@ -1252,7 +2290,10 @@ GRANT SELECT ON performance_schema.* TO 'isigma_ro'@'%';   -- optional: slowest 
     return `<form class="card stack" id="sf" style="max-width:820px"><h2>Settings</h2>
       <div class="field"><label>Name</label><input type="text" name="name" value="${esc(s.name)}"></div>
       <div class="field"><label>Client email for monthly reports</label><input type="text" name="contact_email" value="${esc(s.contact_email || "")}" placeholder="owner@business.com">
-        <span class="mut small">The monthly report PDF is emailed here on the 1st (needs SMTP settings in .env).</span></div>
+        <span class="mut small">The monthly report PDF is emailed here on the 1st. For weekly or daily reports use <a href="#/site/${s.id}/schedule">Scheduled reports</a>.</span></div>
+      <div class="field"><label>What the site is built with</label>${platformPicker(platOf(s) || "auto", null)}
+        <span class="mut small">${platOf(s) ? "" : "Not chosen yet: iSigma detects it on every check. "}The health check adds the checks for this platform.</span></div>
+      ${platOf(s) === "wordpress" ? `<div class="field"><label>How iSigma checks it</label><select name="check_mode"><option value="link" ${s.check_mode !== "connector" ? "selected" : ""}>Website link only</option><option value="connector" ${s.check_mode === "connector" ? "selected" : ""}>Link + iSigma Connector plugin</option></select></div>` : ""}
       <div class="field"><label>Autonomy</label>${autonomyPicker(s.autonomy)}</div>
       <div class="field"><label>Key pages to verify after every change (one per line)</label><textarea name="key_pages" rows="4" placeholder="/contact&#10;/shop&#10;/checkout">${esc((s.key_pages || []).join("\n"))}</textarea>
         <span class="mut small">The home page is always checked. Add the pages that earn money: contact or booking form, shop, cart, checkout.</span></div>
@@ -1280,9 +2321,12 @@ GRANT SELECT ON performance_schema.* TO 'isigma_ro'@'%';   -- optional: slowest 
     if ($("#disc")) $("#disc").onclick = (e) => act(e.target, async () => { if (!(await confirmBox("Disconnect WordPress?", "The agent can no longer fix this site until you connect it again. The plugin stays installed on the site.", "Disconnect", true))) return; await api(`/sites/${id}/disconnect`, { body: {} }); viewSite(id, tab); });
     if ($("#sf")) {
       bindAutonomy();
+      $$("#sf input[name=platform]").forEach((i) => (i.onchange = () => $$("#sf .plat").forEach((o) => o.classList.toggle("on", o.contains(i) && i.checked))));
       $("#sf").onsubmit = (e) => { e.preventDefault(); const f = e.target; act(f.querySelector("button"), async () => {
         await api(`/sites/${id}`, { method: "PATCH", body: { name: f.name.value, contact_email: f.contact_email.value.trim(), autonomy: f.autonomy.value, key_pages: f.key_pages.value.split("\n"),
-          monitor_minutes: +f.monitor_minutes.value, scan_hours: +f.scan_hours.value } }); toast("Saved"); route(); }); };
+          monitor_minutes: +f.monitor_minutes.value, scan_hours: +f.scan_hours.value,
+          ...(f.querySelector("input[name=platform]:checked") && f.querySelector("input[name=platform]:checked").value !== "auto" ? { platform: f.querySelector("input[name=platform]:checked").value } : {}),
+          ...(f.check_mode ? { check_mode: f.check_mode.value } : {}) } }); toast("Saved"); route(); }); };
       $("#del").onclick = (e) => act(e.target, async () => { if (!(await confirmBox("Delete this site?", "This removes the site and all its health checks, fixes, receipts and reports from iSigma. Nothing on the website itself changes. This cannot be undone.", "Delete the site", true))) return; await api(`/sites/${id}`, { method: "DELETE" }); location.hash = "#/"; });
     }
   }
@@ -1293,7 +2337,7 @@ GRANT SELECT ON performance_schema.* TO 'isigma_ro'@'%';   -- optional: slowest 
     const r = await api(`/sites/${s.id}/reports`);
     const sc = d.scan;
     el.innerHTML = `<div class="grid g-main">
-      <div class="card"><h2>Latest health report</h2>
+      <div class="card"><h2>Latest health report <span class="pill blue" id="lastver"></span></h2>
         ${sc ? `<div class="row" style="margin:14px 0">${gbadge(sc.grades ? sc.grades.grade.letter : gradeOf(sc.score.overall), "lg")}<div><b style="font-size:20px">${sc.score.overall}/100</b>
           <div class="mut small">${new Date((sc.started || sc.created) * 1000).toLocaleString()} · ${sc.findings.filter((f) => f.severity !== "info").length} issues in 7 areas</div></div></div>
           <p class="mut small">A client-ready document with the iSigma logo: executive summary (issues by priority, who fixes what), grade per area, the issues to fix first,
@@ -1302,6 +2346,7 @@ GRANT SELECT ON performance_schema.* TO 'isigma_ro'@'%';   -- optional: slowest 
             <a class="btn" target="_blank" rel="noopener" href="${link(`/api/scans/${sc.id}/report.html`)}">Open in browser</a>
             <a class="btn" href="${link(`/api/scans/${sc.id}/report.html?download=1`)}">HTML file</a>
             <a class="btn" href="${link(`/api/scans/${sc.id}/report.csv`)}">Issues as CSV (Excel)</a></div>` : '<div class="empty">Run a health check first.</div>'}</div>
+      <div class="card" id="verscard"><h2>Health report versions</h2><p class="mut small">Every health check creates the next version of the report (v1, v2, v3…). Download any version to compare progress.</p><div id="verslist"><span class="spin"></span></div></div>
       <div class="card"><h2>Monthly care report</h2><p class="mut small">What changed this month: grade trend, every fix with proof, updates and removals, uptime, incidents,
         speed trend and next steps. Created automatically on the 1st of each month${r.email_enabled ? " and emailed to the client" : ""}.</p>
         <form class="row" id="mf" style="margin:14px 0"><input type="month" name="month" value="${esc(r.current_month)}" style="max-width:190px">
@@ -1314,6 +2359,16 @@ GRANT SELECT ON performance_schema.* TO 'isigma_ro'@'%';   -- optional: slowest 
               ${r.email_enabled ? `<button class="btn sm" data-mail="${esc(m.id)}">Email</button>` : ""}</td></tr>`).join("")}</tbody></table>`
           : '<div class="empty">No monthly reports yet. Generate one for this month to see it.</div>'}</div></div>
       ${s.contact_email ? "" : `<p class="mut small" style="margin-top:14px">Add the client's email in <a href="#/site/${s.id}/settings">Settings</a> to email reports.</p>`}`;
+    api(`/sites/${s.id}/report-versions`).then((v) => {
+      const L = $("#verslist"); if (!L) return;
+      if (v.versions.length && $("#lastver")) $("#lastver").textContent = "v" + v.versions[0].version;
+      L.innerHTML = v.versions.length ? `<table class="t"><thead><tr><th>Version</th><th>Date</th><th>Grade</th><th>Issues</th><th></th></tr></thead><tbody>${v.versions.map((x, i) => {
+        const prev = v.versions[i + 1], dl = prev && x.score != null && prev.score != null ? x.score - prev.score : null;
+        return `<tr><td><b>v${x.version}</b>${i === 0 ? ' <span class="pill blue">latest</span>' : ""}</td><td class="small">${date(x.time)} ${time(x.time)}</td>
+          <td>${gbadge(x.grade, "sm")} ${x.score ?? "–"} ${dl ? `<span class="small ${dl > 0 ? "c-good" : "c-bad"}">${dl > 0 ? "+" : ""}${dl}</span>` : ""}</td><td>${x.issues}</td>
+          <td style="text-align:right;white-space:nowrap"><a class="btn sm" href="${link(`/api/scans/${x.id}/report.pdf?download=1`)}">PDF</a> <a class="btn sm" target="_blank" rel="noopener" href="${link(`/api/scans/${x.id}/report.html`)}">View</a></td></tr>`; }).join("")}</tbody></table>`
+        : '<div class="empty">No finished health check yet.</div>';
+    }).catch((e) => { const L = $("#verslist"); if (L) L.innerHTML = `<div class="notice bad">${esc(e.message)}</div>`; });
     $("#mf").onsubmit = (e) => { e.preventDefault(); act(e.target.querySelector("button"), async () => {
       await api(`/sites/${s.id}/reports/monthly`, { body: { month: e.target.month.value } }); toast("Monthly report ready"); reportsTab(d); }); };
     $$("[data-mail]").forEach((b) => (b.onclick = () => act(b, async () => { const x = await api(`/reports/${b.dataset.mail}/email`, { body: {} }); toast("Sent to " + x.to); reportsTab(d); })));
@@ -1322,6 +2377,7 @@ GRANT SELECT ON performance_schema.* TO 'isigma_ro'@'%';   -- optional: slowest 
   // ---------------------------------------------------------------- receipt
   async function viewFix(id) {
     const f = await api("/fixes/" + id);
+    if (CUR_FIX_SITE !== f.site_id) { CUR_FIX_SITE = f.site_id; renderSide((location.hash || "#/").split("/")); }
     const done = !["running", "queued"].includes(f.status);
     const shot = (side) => f[side]?.browser?.screenshot_desktop;
     const t0 = f.timeline[0]?.t || f.created;

@@ -125,3 +125,32 @@ def test_api_database_center_and_custom_selection(mock_site, monkeypatch):
     assert bad.status_code == 400
     pv = c.post("/api/sites/sdb/database/preview", json={"playbook": "db_cleanup", "params": {"items": ["pingbacks", "nope"]}})
     assert pv.status_code == 200 and pv.json()["database"]["counts"] == {"pingbacks": 20}
+
+
+def test_bloat_report_and_common_problems(mock_site):
+    url, _ = mock_site
+    a = _analysis(url)
+    b = database.bloat(a)
+    assert b["top_tables"][0]["mb"] >= b["top_tables"][-1]["mb"] and b["clutter"] and b["by_owner"]
+    out = {"ttfb_uncached_ms": 2100, "ttfb_cached_ms": 300, "page_cache": None}
+    common = {c["id"]: c for c in database.common_issues(a, out, True)}
+    assert len(common) == len(database.COMMON)
+    assert common["revisions"]["status"] in ("found", "ok") and common["backend"]["status"] == "found"
+    assert common["page_cache"]["status"] == "warn" and common["leftover"]["status"] == "found"
+    unknown = database.common_issues({}, None, True)
+    assert all(c["status"] == "unknown" for c in unknown if c["id"] not in ("page_cache", "backend"))
+
+
+def test_bulk_add_sites_validates_and_dedupes(monkeypatch):
+    from fastapi.testclient import TestClient
+    from isigma import main, services
+
+    async def no_scan(site, url, **kw):
+        return {}
+    monkeypatch.setattr(services, "start_scan", no_scan)
+    c = TestClient(main.app)
+    r = c.post("/api/sites/bulk", json={"urls": "alpha-test.example\nhttps://beta-test.example/page\nalpha-test.example\nnot a url\n", "scan": True}).json()
+    st = [x["status"] for x in r["results"]]
+    assert st == ["added", "added", "duplicate", "invalid", "invalid"] or st[:3] == ["added", "added", "duplicate"]
+    again = c.post("/api/sites/bulk", json={"urls": ["alpha-test.example"]}).json()
+    assert again["results"][0]["status"] == "exists"

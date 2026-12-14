@@ -78,8 +78,9 @@ def score(findings: list[dict]) -> dict:
     # A critical finding caps the overall score: a fast site with an open hole is not healthy.
     if any(f["severity"] == "critical" for f in findings):
         overall = min(overall, 49)
-    label = ("Healthy" if overall >= 85 else "Good" if overall >= 70
-             else "Needs attention" if overall >= 50 else "At risk")
+    # same words as the A–F grade, so the dashboard, PDF and emails never disagree
+    label = ("Excellent" if overall >= 90 else "Good" if overall >= 80 else "Fair" if overall >= 70
+             else "Poor" if overall >= 60 else "Failing")
     return {"overall": overall, "label": label, "categories": cats}
 
 
