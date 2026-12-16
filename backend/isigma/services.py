@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 
 from . import db
@@ -43,6 +44,50 @@ def create_site(url: str, name: str | None = None, autonomy: str = "approve", pl
                             "check_mode": check_mode if platform == "wordpress" else "link"})
 
 
+def _drop_false_positives(scan: dict) -> bool:
+    """Checks saved before the scanner learned to tell these apart: remove the findings it no longer reports,
+    so old reports are as correct as new ones (Google Tag Manager's hidden frame flagged as malware, requests the
+    browser cancelled itself reported as broken files)."""
+    from .scanner import experience, malware
+    fs = scan.get("findings") or []
+    host = (scan.get("url") or "").split("//")[-1].split("/")[0]
+    keep = []
+    for f in fs:
+        ev = f.get("evidence")
+        if f["id"].startswith("mal.ext.hidden_iframe") and isinstance(ev, dict) and malware.trusted_frame(ev.get("snippet", "")):
+            continue
+        if f["id"] == "ui.failed_requests" and isinstance(ev, list) and ev and isinstance(ev[0], dict) \
+                and not any(experience._real_failure(x, host) for x in ev):
+            continue
+        # "WordPress 3.7.1 / 1.13.3": a jQuery or jQuery UI version read as the WordPress version from the outside
+        m = re.match(r"WordPress (\d+)\.", f.get("title") or "")
+        if f["id"] == "upd.core" and m and int(m.group(1)) < 4 and (scan.get("wp") or {}).get("source") != "connector":
+            continue
+        if f["id"] == "seo.noindex" and f["severity"] != "info" and re.search(
+                r"(^|[.-])(staging|sandbox)|(^|[.-])(stage|dev|test|demo|preview|uat)([.-]|\d)", host.lower()):
+            continue  # a staging copy is meant to be hidden from Google
+        keep.append(f)
+    if len(keep) == len(fs):
+        return False
+    scan["findings"] = keep
+    return True
+
+
+def repair_saved_scans() -> int:
+    """Once at start-up: correct saved checks (and each site's latest score) that hold since-corrected false positives."""
+    fixed = 0
+    for s in db.find("scans", None, limit=5000):
+        if s.get("status") == "done" and s.get("score") and _drop_false_positives(s):
+            s["score"] = score(s["findings"])
+            s.pop("score_raw", None)
+            db.put("scans", s)
+            fixed += 1
+            site = db.get("sites", s["site_id"]) if s.get("site_id") else None
+            if site and site.get("last_scan_id") == s["id"]:
+                db.update("sites", site["id"], last_score=s["score"]["overall"])
+    return fixed
+
+
 def enrich(scan: dict, site: dict | None) -> dict:
     """Attach policy decisions (who fixes what), grades, checklist, Core Web Vitals and the
     comparison with the previous health check."""
@@ -61,8 +106,8 @@ def enrich(scan: dict, site: dict | None) -> dict:
         else:
             f.pop("resolution", None)
     if scan.get("status") == "done" and scan.get("score"):
-        if set(CATEGORIES) - set(scan["score"].get("categories", {})):
-            scan["score"] = score(scan["findings"])  # scan made before a category was added
+        if _drop_false_positives(scan) or set(CATEGORIES) - set(scan["score"].get("categories", {})):
+            scan["score"] = score(scan["findings"])  # older check with since-corrected findings, or a new category
         # Resolved issues (false positives, accepted risks) do not count against the score; the raw score is kept.
         resolved = any(f.get("resolution") for f in scan["findings"])
         if resolved or scan.get("score_raw"):

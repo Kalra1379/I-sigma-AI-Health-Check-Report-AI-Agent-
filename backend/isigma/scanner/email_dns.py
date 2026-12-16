@@ -101,7 +101,7 @@ async def check(host: str) -> tuple[list[dict], dict]:
         out.append(finding("mail.dmarc", "email", "Order and contact emails may land in spam (no DMARC)", "medium",
                            "Gmail and Yahoo now require DMARC for reliable delivery. Customers may not receive order and shipping emails.",
                            "Add one DNS record and send test emails to confirm they reach the inbox.",
-                           detail=f"_dmarc.{domain} TXT \"v=DMARC1; p=none; rua=mailto:dmarc@{domain}\"",
+                           detail=f"No DMARC record found at _dmarc.{domain}. Record to add: TXT \"v=DMARC1; p=none; rua=mailto:dmarc@{domain}\"",
                            effort="15 minutes", owner="you"))
     if mx and not dkim:
         out.append(finding("mail.dkim", "email", "No DKIM signature found for common mail providers", "low",

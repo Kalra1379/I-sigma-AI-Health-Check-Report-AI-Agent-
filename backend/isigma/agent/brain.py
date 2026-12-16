@@ -31,9 +31,10 @@ def _rule_headline(scan: dict) -> dict:
         # the headline never contradicts the grade: "good shape" only for A and B
         head = ("Your site is healthy" if not fs else "Your site is in good shape" if overall >= 80
                 else f"Your site works, but {len(fs)} smaller issues hold its grade back")
+    elif n == 1:
+        head = f"Your site works well overall; main thing to fix: {plain_topic(urgent[0])}"
     elif n <= 3:
-        word = ["", "one thing needs", "two things need", "three things need"][n]
-        head = f"Your site works well overall; {word} attention"
+        head = f"Your site works well overall; {n} things to fix, starting with: {plain_topic(urgent[0])}"
     else:
         head = f"Your site works, and {n} things need attention, mostly {' and '.join(c.lower() for c in cats[:2])}"
     top = urgent[:3] or fs[:3]
@@ -57,7 +58,13 @@ _TOPIC_ID = {
     "perf.tbt": "the page is slow to respond to taps and clicks", "db.backend_slow": "the server is slow to prepare pages",
     "perf.ttfb": "the server is slow to answer", "sec.headers": "a few free browser security settings are missing",
     "sec.https": "the site is not fully encrypted", "sec.xmlrpc": "an old login door (XML-RPC) is open",
-    "seo.broken_links": "some links lead to missing pages",
+    "seo.broken_links": "some links lead to missing pages", "seo.noindex": "Google is told not to show the site",
+    "a11y.button-name": "a button that screen readers cannot name", "a11y.label": "contact-form fields without labels",
+    "a11y.color-contrast": "some text is too pale to read easily", "a11y.link-name": "links with no readable text",
+    "a11y.image-alt": "images without text descriptions", "ui.js_errors": "a script error that can break buttons or forms",
+    "ui.mobile_overflow": "the page is wider than a phone screen", "perf.weight": "the page is very heavy to download",
+    "upd.closed": "a plugin that was withdrawn for security reasons", "upd.vuln": "software with a known security flaw",
+    "mal": "signs of harmful code", "mail.dmarc": "emails from your domain may land in spam",
 }
 _TOPIC_CAT = {
     "security": "some security settings can be tightened", "malware": "harmful code was found",

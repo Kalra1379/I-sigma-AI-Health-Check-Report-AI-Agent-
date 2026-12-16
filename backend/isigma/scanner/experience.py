@@ -134,6 +134,15 @@ def ui_findings(r: dict) -> list[dict]:
                            "ask support to allowlist the iSigma server IP; Cloudflare: a WAF skip rule for the iSigma server IP), "
                            "or connect WordPress so the inside checks still run.", detail=f"Blocked by {who}", owner="you"))
         return out
+    if d.get("error") and any(x in d["error"] for x in ("ERR_CONNECTION_TIMED_OUT", "ERR_TIMED_OUT", "ERR_NAME_NOT_RESOLVED",
+                                                        "ERR_NETWORK_CHANGED", "ERR_INTERNET_DISCONNECTED")):
+        # The page itself was fetched fine by the crawler; only the browser's connection failed this time.
+        out.append(finding("ui.render_error", "ui", "The browser test could not connect this time", "info",
+                           "The crawler loaded the site normally, but the real-browser test hit a network timeout, so "
+                           "JavaScript errors, phone layout and real loading speed were not measured in this report.",
+                           "Run the health check again. If it keeps happening, ask the host whether a firewall slows down new visitors.",
+                           detail=d["error"].split("\n")[0][:200], owner="you"))
+        return out
     if d.get("error"):
         out.append(finding("ui.render_error", "ui", "The page did not finish loading in a real browser", "high",
                            "Visitors on slow connections may see a blank or half-built page.",

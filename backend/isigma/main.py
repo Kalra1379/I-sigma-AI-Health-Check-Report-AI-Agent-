@@ -38,6 +38,10 @@ async def lifespan(app: FastAPI):
     stop = asyncio.Event()
     task = asyncio.create_task(scheduler.loop(stop)) if settings.enable_scheduler else None
     accounts.seed_super()
+    try:
+        services.repair_saved_scans()  # old checks: drop findings the scanner now knows are false positives
+    except Exception:
+        pass
     # Scans interrupted by a restart are marked as failed, not left "running" forever
     for s in db.find("scans", limit=50):
         if s.get("status") == "running":

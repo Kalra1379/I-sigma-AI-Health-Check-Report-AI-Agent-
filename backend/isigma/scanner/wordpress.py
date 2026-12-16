@@ -102,7 +102,12 @@ def detect(page: Page) -> dict:
             wp["core"] = m.group(1)
             wp["evidence"].append("generator meta tag")
     if not wp["core"]:
-        vers = re.findall(r"/wp-includes/[^\"'?]+\.(?:css|js)\?ver=(\d+\.\d+(?:\.\d+)?)", html)
+        # Only WordPress's own files carry the core version. Bundled libraries (jQuery 3.7.1, jQuery UI 1.13.3,
+        # Underscore, Backbone, MediaElement…) carry their own versions and must never be read as the WordPress version.
+        vers = [v for path, v in re.findall(r"(/wp-includes/[^\"'?]+\.(?:css|js))\?ver=(\d+\.\d+(?:\.\d+)?)", html)
+                if not re.search(r"/js/(jquery|dist/vendor|mediaelement|imagesloaded|masonry|underscore|backbone|tinymce|"
+                                 r"swfobject|plupload|hoverIntent|clipboard|codemirror|thickbox|crop|jcrop|zxcvbn)", path, re.I)
+                and 4 <= int(v.split(".")[0]) <= 15]
         if vers:
             wp["core"] = max(set(vers), key=vers.count)
             wp["evidence"].append("wp-includes asset versions")

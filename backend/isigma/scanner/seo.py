@@ -3,6 +3,7 @@ structured data, sitemap, robots.txt and broken links across the crawled pages."
 from __future__ import annotations
 
 import re
+from urllib.parse import urlparse
 from collections import Counter
 
 import httpx
@@ -22,10 +23,21 @@ async def check(c: httpx.AsyncClient, home: Page, pages: list[Page], base: str, 
     robots_meta = (s.find("meta", attrs={"name": "robots"}) or {}).get("content", "") if s else ""
     xrobots = home.headers.get("x-robots-tag", "")
     if "noindex" in robots_meta.lower() or "noindex" in xrobots.lower():
-        out.append(finding("seo.noindex", "seo", "The home page tells Google not to index it", "critical",
-                           "The site will disappear from Google search results.",
-                           "Untick “Discourage search engines” in Settings → Reading (often left on after launch).",
-                           playbook="toggle", params={"setting": "allow_indexing", "value": True}, effort="1 minute"))
+        proof = (f'<meta name="robots" content="{robots_meta}">' if "noindex" in robots_meta.lower() else f"X-Robots-Tag: {xrobots}")
+        host = (urlparse(home.final_url).hostname or "").lower()
+        staging = bool(re.search(r"(^|[.-])(staging|sandbox)|(^|[.-])(stage|dev|test|demo|preview|uat)([.-]|\d)", host))
+        if staging:
+            out.append(finding("seo.noindex", "seo", "Search engines are told not to index this staging site", "info",
+                               "This address looks like a staging or test copy, where hiding from Google is correct. "
+                               "Make sure the live site does not copy this setting when it is published.",
+                               "Nothing to do here. On the live site, check that “Discourage search engines” is off.",
+                               detail=f"{home.final_url} · {proof}", owner="you"))
+        else:
+            out.append(finding("seo.noindex", "seo", "The home page tells Google not to index it", "critical",
+                               "The site will disappear from Google search results.",
+                               "Untick “Discourage search engines” in Settings → Reading (often left on after launch).",
+                               detail=f"{home.final_url} · {proof}",
+                               playbook="toggle", params={"setting": "allow_indexing", "value": True}, effort="1 minute"))
     rb = await probe(c, base + "/robots.txt", max_bytes=6000)
     info["robots_txt"] = rb["status"] == 200
     if rb["status"] == 200 and re.search(r"(?im)^user-agent:\s*\*\s*$[\s\S]*?^disallow:\s*/\s*$", rb["body"]):

@@ -13,6 +13,17 @@
 - **No false "failed files".** Requests the browser cancelled itself (`net::ERR_ABORTED`) and network errors on
   other companies' servers (trackers, chat widgets) are no longer reported as broken files.
 - Structural accessibility best practices (regions, landmarks, heading order) are marked optional.
+- **False positives that repeated across many sites, removed:**
+  - Google Tag Manager's hidden `<noscript>` frame (and other known services: reCAPTCHA, Facebook pixel, Bing, HubSpot…)
+    was reported as "Invisible iframe loading another site" malware on every page. Now ignored; a real hidden frame
+    is still found, and reported once with the list of pages instead of once per page.
+  - The WordPress version was read from jQuery (3.7.1) or jQuery UI (1.13.3) file versions, giving "WordPress 3.7.1 is
+    behind". Only WordPress's own files are used now; unknown is reported as unknown.
+  - "Google is told not to index the site" is no longer critical on staging addresses (staging, dev, test…), where it is correct.
+  - A browser network time-out is no longer reported as "the page did not finish loading".
+  - The DMARC evidence now says the record is missing and shows the record to add.
+- **Saved reports are corrected too:** at start-up, older checks drop the findings above and their scores are recalculated.
+- Headlines name each site's own main problem (no more identical headlines for different sites).
 - Prices are shown in US dollars ($29 / $79 / $249 a month); `ISIGMA_CURRENCY` still changes the currency.
 
 ## iSigma 2.2.0 (December 2026)
