@@ -58,7 +58,7 @@ class Settings:
     superadmin_email: str = os.getenv("ISIGMA_SUPERADMIN_EMAIL", "indu@isigma").strip().lower()
     superadmin_password: str = os.getenv("ISIGMA_SUPERADMIN_PASSWORD", "137913")
     # Payments (all optional). Without Stripe or Razorpay keys, a clearly labelled test mode activates accounts.
-    currency: str = os.getenv("ISIGMA_CURRENCY", "INR").upper()
+    currency: str = os.getenv("ISIGMA_CURRENCY", "USD").upper()
     stripe_secret: str = os.getenv("STRIPE_SECRET_KEY", "")
     razorpay_key_id: str = os.getenv("RAZORPAY_KEY_ID", "")
     razorpay_secret: str = os.getenv("RAZORPAY_KEY_SECRET", "")

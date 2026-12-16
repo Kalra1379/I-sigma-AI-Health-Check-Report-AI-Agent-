@@ -106,10 +106,10 @@
   }));
 
   // ---------------------------------------------------------------- pricing (from the server, so it always matches checkout)
-  const FALLBACK = { symbol: "₹", period: "month", plans: {
-    starter: { name: "Starter", price: 1999, tagline: "For a business with a few websites", features: ["5 websites", "Daily health checks + 24/7 uptime monitoring", "Scheduled PDF reports by email", "One-click fixes for WordPress", "Email support"] },
-    growth: { name: "Growth", price: 4999, popular: true, tagline: "For agencies and growing teams", features: ["25 websites", "Everything in Starter", "Autopilot fixes with automatic rollback", "Malware scan, firewall and login protection", "Client-ready monthly care reports", "Priority support"] },
-    enterprise: { name: "Enterprise", price: 14999, tagline: "For large fleets and enterprises", features: ["Unlimited websites", "Everything in Growth", "Database analysis and clean-up", "Staging-first fixes", "Dedicated success manager", "Custom SLAs"] } } };
+  const FALLBACK = { symbol: "$", period: "month", plans: {
+    starter: { name: "Starter", price: 29, tagline: "For a business with a few websites", features: ["5 websites", "Daily health checks + 24/7 uptime monitoring", "Scheduled PDF reports by email", "One-click fixes for WordPress", "Email support"] },
+    growth: { name: "Growth", price: 79, popular: true, tagline: "For agencies and growing teams", features: ["25 websites", "Everything in Starter", "Autopilot fixes with automatic rollback", "Malware scan, firewall and login protection", "Client-ready monthly care reports", "Priority support"] },
+    enterprise: { name: "Enterprise", price: 249, tagline: "For large fleets and enterprises", features: ["Unlimited websites", "Everything in Growth", "Database analysis and clean-up", "Staging-first fixes", "Dedicated success manager", "Custom SLAs"] } } };
   const drawPrices = (P) => {
     $("#prices").innerHTML = Object.entries(P.plans).map(([k, v], i) => `<div class="price ${v.popular ? "pop" : ""} reveal ${["", "d1", "d2"][i] || ""}">${v.popular ? '<span class="badge">Most popular</span>' : ""}
       <h3>${esc(v.name)}</h3><div class="tag">${esc(v.tagline || "")}</div><div class="amt">${esc(P.symbol)}${Number(v.price).toLocaleString()}<small> / ${esc(P.period)}</small></div>

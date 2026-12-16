@@ -21,13 +21,13 @@ from .accounts import log
 from .config import settings
 
 PLANS = {
-    "starter": {"name": "Starter", "price": 1999, "sites": 5, "tagline": "For a business with a few websites",
+    "starter": {"name": "Starter", "price": 29, "sites": 5, "tagline": "For a business with a few websites",
                 "features": ["5 websites", "Daily health checks + 24/7 uptime monitoring", "Scheduled PDF reports by email",
                              "One-click fixes for WordPress", "Email support"]},
-    "growth": {"name": "Growth", "price": 4999, "sites": 25, "tagline": "For agencies and growing teams", "popular": True,
+    "growth": {"name": "Growth", "price": 79, "sites": 25, "tagline": "For agencies and growing teams", "popular": True,
                "features": ["25 websites", "Everything in Starter", "Autopilot fixes with automatic rollback",
                             "Malware scan, firewall and login protection", "Client-ready monthly care reports", "Priority support"]},
-    "enterprise": {"name": "Enterprise", "price": 14999, "sites": None, "tagline": "For large fleets and enterprises",
+    "enterprise": {"name": "Enterprise", "price": 249, "sites": None, "tagline": "For large fleets and enterprises",
                    "features": ["Unlimited websites", "Everything in Growth", "Database analysis and clean-up",
                                 "Staging-first fixes", "Dedicated success manager", "Custom SLAs"]},
 }

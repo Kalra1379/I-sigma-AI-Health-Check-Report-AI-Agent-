@@ -151,7 +151,11 @@ async def check(c: httpx.AsyncClient, page: Page, rendered: dict, psi: dict | No
         if (dv.get("bytes") or 0) > 3_500_000:
             out.append(finding("perf.weight", "performance", f"The home page downloads {_fmt_kb(dv['bytes'])}", "medium",
                                "Heavy pages are slow and expensive on mobile data.",
-                               "Cut image weight and unused scripts. Target under 2 MB.", effort="2 hours", owner="expert"))
+                               "Compress the heaviest files listed below (images to WebP, under 200 KB each) and remove unused scripts. "
+                               "Target: under 2 MB for the whole page.",
+                               detail=("Heaviest files: " + "; ".join(f"{h['url'].rsplit('/', 1)[-1] or h['url']} ({_fmt_kb(h['bytes'])}, {h['type']})"
+                                                                    for h in dv.get("heaviest") or [])) if dv.get("heaviest") else None,
+                               effort="2 hours", owner="expert"))
         if len(dv.get("thirdParty") or []) > 10:
             out.append(finding("perf.third_party", "performance", f"{len(dv['thirdParty'])} outside services load on every page",
                                "low", "Each tracking or widget service adds delay and a privacy risk.",

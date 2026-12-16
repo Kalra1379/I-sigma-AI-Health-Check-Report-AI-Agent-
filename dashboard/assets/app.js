@@ -20,7 +20,7 @@
   const DEV = () => MODE === "dev";
   document.body.classList.toggle("dev", DEV());
   const LOGO = "/assets/logo.jpg";
-  const APP_VERSION = "2.2.0"; // keep in sync with backend/isigma/__init__.py
+  const APP_VERSION = "2.2.1"; // keep in sync with backend/isigma/__init__.py
   const ICON = {
     home: '<path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z"/>',
     check: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
@@ -517,6 +517,10 @@
 
   // ---------------------------------------------------------------- what's new in this version
   const RELEASE = {
+    "2.2.1": [
+      ["file", "A clearer, business-focused PDF report", "A clean header, a plain-language summary, the important issues explained in full (why it matters, the exact fix and where we found it), optional items in a short list, and the technical details in an appendix."],
+      ["shield", "More exact findings", "Every issue now shows the exact element or file, for example which embedded map has no title or which video makes the page heavy. Requests the browser cancelled itself are no longer reported as broken files."],
+    ],
     "2.2.0": [
       ["home", "A landing page for iSigma", "The website at / shows the platform with a 3D globe, a live free health check, the features, how it works and pricing. The dashboard moved to /app."],
       ["user", "Sign-in for the super admin and for companies", "Companies register on the website, choose a plan and pay. They then get their own dashboard that starts empty and only shows their own websites."],

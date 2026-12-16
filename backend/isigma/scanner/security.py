@@ -106,13 +106,21 @@ async def check(c: httpx.AsyncClient, page: Page, base: str, is_wp: bool) -> tup
                                params={"setting": "force_https_redirect", "value": True}, effort="5 minutes"))
 
     # Security headers
-    missing = [(n, why) for k, n, why in HEADERS if k not in h]
     csp = h.get("content-security-policy", "")
+    # A CSP frame-ancestors rule does the same job as X-Frame-Options (and replaces it), so it is not "missing" then.
+    covered = {"x-frame-options"} if "frame-ancestors" in csp.lower() else set()
+    missing = [(n, why) for k, n, why in HEADERS if k not in h and k not in covered]
     if missing:
-        out.append(finding("sec.headers", "security", f"{len(missing)} browser security headers are missing",
+        lines = {"HSTS": "Strict-Transport-Security: max-age=31536000", "X-Content-Type-Options": "X-Content-Type-Options: nosniff",
+                 "X-Frame-Options": "X-Frame-Options: SAMEORIGIN", "Referrer-Policy": "Referrer-Policy: strict-origin-when-cross-origin",
+                 "Permissions-Policy": "Permissions-Policy: camera=(), microphone=(), geolocation=()"}
+        out.append(finding("sec.headers", "security",
+                           f"{len(missing)} browser security setting{'s are' if len(missing) != 1 else ' is'} missing ({', '.join(n for n, _ in missing)})",
                            "medium" if len(missing) >= 3 else "low",
-                           "These headers tell browsers to block common attacks such as clickjacking and content sniffing.",
-                           "Add the missing headers, then check that every page still looks the same.",
+                           "These settings tell visitors' browsers to block common attacks, such as another site showing yours "
+                           "inside a hidden frame to trick people into clicking (clickjacking). They cost nothing and do not change how the site looks.",
+                           "Add these response headers in the web server or CDN settings: "
+                           + "; ".join(lines[n] for n, _ in missing) + ". Then check that every page still looks the same.",
                            detail="; ".join(f"{n}: {w}" for n, w in missing), evidence=[n for n, _ in missing],
                            playbook="toggle", params={"setting": "security_headers", "value": True}, effort="5 minutes"))
     if not csp or csp.strip() == "upgrade-insecure-requests":
@@ -177,6 +185,7 @@ async def check(c: httpx.AsyncClient, page: Page, base: str, is_wp: bool) -> tup
             out.append(finding("sec.xmlrpc", "security", "XML-RPC is open", "medium",
                                "XML-RPC lets bots try hundreds of passwords in one request and is used for spam pingbacks.",
                                "Turn off XML-RPC (Jetpack and the mobile app use the REST API instead).",
+                               detail=f"{base}/xmlrpc.php answered a test request with its list of methods (it accepts logins).",
                                playbook="toggle", params={"setting": "disable_xmlrpc", "value": True}, effort="2 minutes"))
         # User enumeration
         u = await probe(c, base + "/wp-json/wp/v2/users", max_bytes=4000)

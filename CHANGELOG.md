@@ -1,5 +1,20 @@
 # Changelog
 
+## iSigma 2.2.1 (December 2026)
+
+- **PDF report restructured for business readers.** Clean header (website, report version and date only; the
+  report ID moved to the footer, the app version is gone). Plain-language headline and summary with no measurements
+  or alarming words. Order: summary and recommended fix order, grades by area, "What needs attention" (each important
+  issue with why it matters, how to fix it, where exactly we found it, who and effort), speed, a compact list of
+  optional improvements, and a technical appendix for the developer.
+- **More exact findings.** Accessibility issues show the exact failing HTML (an untitled iframe names the service,
+  e.g. "Google Map"), page weight names the heaviest files, XML-RPC shows the tested address, and the security-header
+  fix lists the exact header lines. A CSP `frame-ancestors` rule now counts as clickjacking protection.
+- **No false "failed files".** Requests the browser cancelled itself (`net::ERR_ABORTED`) and network errors on
+  other companies' servers (trackers, chat widgets) are no longer reported as broken files.
+- Structural accessibility best practices (regions, landmarks, heading order) are marked optional.
+- Prices are shown in US dollars ($29 / $79 / $249 a month); `ISIGMA_CURRENCY` still changes the currency.
+
 ## iSigma 2.2.0 (December 2026)
 
 - **Landing page** at `/`: 3D globe hero (three.js, the page works without it), a live free health check, scroll
@@ -12,7 +27,7 @@
   are random tokens stored as SHA-256, and sign-in is rate limited.
 - **Payments:** Razorpay (UPI, cards, net banking, wallets), Stripe Checkout (cards) and bank transfer / invoice
   (confirmed by the super admin). A test mode activates accounts without payment on a local install only.
-  Plans and prices are in `backend/isigma/billing.py`; the currency is `ISIGMA_CURRENCY` (default INR).
+  Plans and prices are in `backend/isigma/billing.py`; the currency is `ISIGMA_CURRENCY` (default USD).
   Paying activates the company for one month; plans limit the number of websites.
 - **Companies page** for the super admin: sign-ups over 30 days, active and pending companies, revenue, plans,
   and for every company its websites, health checks, fixes, last sign-in, payments and activity. Add, suspend or

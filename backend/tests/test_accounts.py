@@ -107,7 +107,7 @@ def test_plan_site_limit_and_offline_payment(client):
 def test_razorpay_signature_check(monkeypatch):
     monkeypatch.setattr(settings, "razorpay_secret", "rzp_secret")
     c = db.put("companies", {"id": "co_rzp", "name": "R", "plan": "growth", "status": "pending_payment"})
-    pay = db.put("payments", {"id": "pay_rzp", "company_id": c["id"], "plan": "growth", "amount": 4999, "currency": "INR",
+    pay = db.put("payments", {"id": "pay_rzp", "company_id": c["id"], "plan": "growth", "amount": 79, "currency": "USD",
                               "provider": "razorpay", "status": "created", "ref": "order_1"})
     assert not billing.razorpay_verify(dict(pay), "order_1", "pay_1", "forged")
     sig = hmac.new(b"rzp_secret", b"order_1|pay_1", hashlib.sha256).hexdigest()

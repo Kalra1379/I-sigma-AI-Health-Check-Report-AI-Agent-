@@ -15,6 +15,7 @@ import hashlib
 import importlib.util
 import sys
 import time
+from urllib.parse import urlparse
 
 from ..config import settings
 
@@ -120,7 +121,9 @@ VITALS_JS = r"""
       .filter(h => h && h !== location.host))];
     resolve({lcp: Math.round(lcp), tbt: Math.round(tbt), cls: Math.round(cls * 1000) / 1000, ttfb: Math.round(nav.responseStart || 0),
              fcp: Math.round((performance.getEntriesByName('first-contentful-paint')[0] || {}).startTime || 0),
-             load: Math.round(nav.loadEventEnd || 0), requests: res.length + 1, bytes, byType, thirdParty});
+             load: Math.round(nav.loadEventEnd || 0), requests: res.length + 1, bytes, byType, thirdParty,
+             heaviest: res.filter(r => r.transferSize > 0).sort((a, b) => b.transferSize - a.transferSize).slice(0, 5)
+               .map(r => ({url: r.name.split('?')[0].slice(-120), bytes: r.transferSize, type: r.initiatorType}))});
   }, 1500);
 })
 """
@@ -188,7 +191,9 @@ async def _one(browser, url: str, mobile: bool, tag: str, run_axe: bool) -> dict
                 res["axe"] = await page.evaluate(
                     "async () => { const r = await axe.run(document, {runOnly: ['wcag2a','wcag2aa','best-practice'],"
                     " resultTypes: ['violations']}); return r.violations.map(v => ({id: v.id, impact: v.impact, "
-                    "help: v.help, nodes: v.nodes.length, sample: v.nodes.slice(0,3).map(n => n.target.join(' ')), "
+                    "help: v.help, nodes: v.nodes.length, sample: v.nodes.slice(0,3).map(n => n.target.join(' ')), page: location.href, "
+                    "html: v.nodes.slice(0,5).map(n => (n.html || '').replace(/\\s+/g, ' ').slice(0, 260)), "
+                    "why: (v.nodes[0] && v.nodes[0].failureSummary || '').replace(/\\s+/g, ' ').slice(0, 300), "
                     "targets: v.nodes.slice(0,25).map(n => { let node = null; try { node = document.querySelector(n.target[0]); } catch (e) {} "
                     "const w = node && node.closest('.elementor-element[data-id]'), wt = node && node.closest('.elementor-widget[data-widget_type]'); "
                     "let inl = false; for (let x = node; x && x !== wt && x !== document.body; x = x.parentElement) if (x.style && x.style.color) inl = true; "
@@ -242,7 +247,7 @@ async def _run(url: str, tag: str, axe: bool) -> dict:
                                                        _one(browser, url, True, tag, False))
             finally:
                 await browser.close()
-        return {"available": True, "desktop": desktop, "mobile": mobile, "tag": tag}
+        return {"available": True, "desktop": desktop, "mobile": mobile, "tag": tag, "host": urlparse(url).hostname}
     except Exception as e:
         return {"available": False, "error": f"{type(e).__name__}: {e}"[:300]}
 

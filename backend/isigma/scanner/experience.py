@@ -25,6 +25,64 @@ AXE_PLAIN = {
     "frame-title": "Embedded frames have no title",
 }
 
+# Plain explanation and the exact fix for the common accessibility rules (what the business owner and the developer read).
+AXE_GUIDE = {
+    "color-contrast": ("Some text is too pale for its background, so many visitors (older people, phones in sunlight) struggle to read it.",
+                       "Darken the text colour (or lighten the background) of the listed elements until the contrast ratio is at least 4.5 : 1 "
+                       "(3 : 1 for large text). Check with any contrast checker."),
+    "image-alt": ("Screen readers cannot describe these images, and Google cannot understand them.",
+                  "Add a short description (alt text) to each listed image."),
+    "link-name": ("Some links have no text, so screen-reader users hear only \"link\" and cannot tell where it goes.",
+                  "Give each listed link visible text or an aria-label, for example aria-label=\"Facebook page\" on an icon link."),
+    "button-name": ("A button has no name, so screen-reader and voice-control users cannot tell what it does or press it.",
+                    "Add a label to each listed button, for example aria-label=\"Search\" on an icon-only search button."),
+    "label": ("Form fields have no label, so screen-reader users do not know what to type and may not contact you or buy.",
+              "Add a visible <label> (or aria-label) to each listed form field."),
+    "label-title-only": ("A form field is only described by a tooltip, which disappears and is not read by every screen reader.",
+                         "Add a visible label or an aria-label to the listed field, for example aria-label=\"Search the site\"."),
+    "frame-title": ("An embedded frame (a video, map or form from another service) has no title, so screen-reader users hear "
+                    "\"frame\" and do not know what it contains.",
+                    "Add a title attribute that says what the frame shows, for example title=\"Map of our office\" or title=\"Video: about us\"."),
+    "heading-order": ("Headings jump levels (for example from H2 to H4), which makes the page harder to scan for screen-reader users.",
+                      "Change the listed headings to the next level down (H2, then H3, then H4) without skipping."),
+    "tabindex": ("Some elements force their own keyboard order, so keyboard users jump around the page in a confusing order.",
+                 "Remove tabindex values above 0 from the listed elements (use tabindex=\"0\" or none)."),
+    "html-has-lang": ("Screen readers may read the page in the wrong accent.", "Set the lang attribute on the <html> tag, for example lang=\"en\"."),
+    "document-title": ("The page has no title in browser tabs and search results.", "Add a descriptive <title> to the page."),
+    "duplicate-id": ("Two elements share the same ID, which can break forms and screen readers.", "Give each listed element a unique ID."),
+    "aria-hidden-focus": ("Keyboard users can land on elements that are hidden from screen readers and hear nothing.",
+                          "Remove the elements from the keyboard order (tabindex=\"-1\") or stop hiding them."),
+    "meta-viewport": ("People with low vision cannot zoom in on phones.", "Remove user-scalable=no and maximum-scale=1 from the viewport tag."),
+    "list": ("Lists are not marked up as lists, so screen readers do not announce them.", "Wrap list items in <ul> or <ol>."),
+}
+# Structural best-practice rules: worth doing, but they rarely stop anyone using the site. Reported as optional.
+AXE_OPTIONAL = {"region", "landmark-one-main", "page-has-heading-one", "landmark-unique", "landmark-complementary-is-top-level",
+                "landmark-no-duplicate-banner", "landmark-no-duplicate-contentinfo", "landmark-banner-is-top-level",
+                "landmark-contentinfo-is-top-level", "landmark-main-is-top-level", "heading-order", "empty-heading"}
+
+
+def _element_text(v: dict) -> str:
+    """The exact elements that fail, as short HTML, so the developer can find them without guessing."""
+    import re
+    out = []
+    for h in (v.get("html") or [])[:4]:
+        if v["id"] == "frame-title":
+            src = re.search(r'(?:data-src|data-lazy-src|src)="([^"]+)', h)
+            if src:
+                u = src.group(1)
+                kind = next((n for k, n in (("google.com/maps", "Google Map"), ("youtube", "YouTube video"), ("vimeo", "Vimeo video"),
+                                            ("facebook", "Facebook widget"), ("calendly", "Calendly booking form"),
+                                            ("instagram", "Instagram feed"), ("recaptcha", "reCAPTCHA box")) if k in u), "Embedded frame")
+                out.append(f"{kind}: <iframe src=\"{u[:90]}{'…' if len(u) > 90 else ''}\"> (no title attribute)")
+            else:
+                out.append(h)
+        else:
+            out.append(h)
+    if not out:
+        out = list(v.get("sample") or [])
+    where = v.get("page")
+    return ((f"Page: {where} · " if where else "") + "Elements: " + " | ".join(out))[:700] if out else ""
+
 
 def attach_patches(findings: list[dict]) -> list[dict]:
     """Give UI and accessibility findings an agent fix (a reversible ui_patch) where one is safe."""
@@ -41,6 +99,25 @@ def attach_patches(findings: list[dict]) -> list[dict]:
             f["owner"] = "agent"
             f["action"] = p["label"] + " (applied in WordPress itself, scoped to the affected elements only, reversible). " + f["action"]
     return findings
+
+
+def _site_of(host: str) -> str:
+    parts = (host or "").lower().removeprefix("www.").split(".")
+    return ".".join(parts[-2:])
+
+
+def _real_failure(f: dict, host: str | None) -> bool:
+    """Only failures a visitor would notice. net::ERR_ABORTED means the browser itself cancelled the request
+    (lazy-loading, a superseded preload, the page moving on): the file is fine. Network errors on another
+    company's server (trackers, chat widgets, maps) are not the site's broken files; their real HTTP errors still count."""
+    err = str(f.get("error") or "")
+    if "ERR_ABORTED" in err or "ERR_BLOCKED_BY" in err:
+        return False
+    from urllib.parse import urlparse
+    third = host and _site_of(urlparse(f.get("url") or "").hostname or "") != _site_of(host)
+    if third and not f.get("status"):
+        return False
+    return True
 
 
 def ui_findings(r: dict) -> list[dict]:
@@ -76,7 +153,7 @@ def ui_findings(r: dict) -> list[dict]:
                            "Review the errors and fix the files or services they point to.",
                            detail=" | ".join(console[:4]), evidence=console[:10], owner="expert"))
     failed = [f for f in d.get("failed_requests", []) if f.get("type") in ("stylesheet", "script", "image", "font", "xhr", "fetch")
-              and "google-analytics" not in f["url"] and "doubleclick" not in f["url"]]
+              and "google-analytics" not in f["url"] and "doubleclick" not in f["url"] and _real_failure(f, r.get("host") or d.get("host"))]
     if failed:
         kinds = Counter(f["type"] for f in failed)
         out.append(finding("ui.failed_requests", "ui", f"{len(failed)} files failed while the page loaded in a browser",
@@ -123,17 +200,24 @@ def accessibility_findings(r: dict, home: Page) -> list[dict]:
     if axe:
         for v in sorted(axe, key=lambda v: ["critical", "serious", "moderate", "minor"].index(v.get("impact") or "minor")):
             sev = {"critical": "high", "serious": "medium", "moderate": "low", "minor": "low"}[v.get("impact") or "minor"]
+            optional = v["id"] in AXE_OPTIONAL
+            if optional:
+                sev = "low"
             fixable = v["id"] == "image-alt"
-            out.append(finding(f"a11y.{v['id']}", "accessibility",
-                               f"{AXE_PLAIN.get(v['id'], v['help'])} ({v['nodes']})", sev,
-                               "People using screen readers, keyboards or zoom cannot use this part of the page. "
-                               "It also creates legal risk under accessibility laws (ADA, AODA, EAA).",
-                               "Generate text descriptions for images from their file names and page context."
-                               if fixable else v["help"] + ".",
-                               detail="; ".join(v.get("sample") or []), evidence=v.get("targets") or v.get("sample"),
-                               playbook="fill_missing_alt" if fixable else None, params={},
-                               effort="10 minutes" if fixable else "30–60 minutes",
-                               owner="agent" if fixable else "expert"))
+            what, fix = AXE_GUIDE.get(v["id"], ("People using screen readers, keyboards or zoom cannot fully use this part of the page.",
+                                                v["help"] + "."))
+            f = finding(f"a11y.{v['id']}", "accessibility",
+                        f"{AXE_PLAIN.get(v['id'], v['help'])} ({v['nodes']})", sev,
+                        what + " Accessibility laws (ADA in the US, EAA in Europe) expect this to work.",
+                        "Generate text descriptions for images from their file names and page context."
+                        if fixable else fix,
+                        detail=_element_text(v), evidence=v.get("targets") or v.get("sample"),
+                        playbook="fill_missing_alt" if fixable else None, params={},
+                        effort="10 minutes" if fixable else "15–30 minutes" if v["nodes"] <= 3 else "30–60 minutes",
+                        owner="agent" if fixable else "expert")
+            if optional:
+                f["optional"] = True
+            out.append(f)
         return out
     # Fallback without a browser: markup checks on the home page
     s = home.soup
