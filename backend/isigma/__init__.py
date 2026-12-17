@@ -7,4 +7,4 @@ and database cleanup. Every change gets a restore point, live verification,
 automatic rollback on regression, and a fix receipt.
 """
 
-__version__ = "2.2.1"
+__version__ = "2.2.2"

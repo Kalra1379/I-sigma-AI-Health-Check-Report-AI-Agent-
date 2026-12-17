@@ -20,7 +20,7 @@
   const DEV = () => MODE === "dev";
   document.body.classList.toggle("dev", DEV());
   const LOGO = "/assets/logo.jpg";
-  const APP_VERSION = "2.2.1"; // keep in sync with backend/isigma/__init__.py
+  const APP_VERSION = "2.2.2"; // keep in sync with backend/isigma/__init__.py
   const ICON = {
     home: '<path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z"/>',
     check: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
@@ -406,44 +406,125 @@
     x.running ? `<span class="pill blue"><span class="spin"></span> ${x.running} running</span>` : x.approvals ? pill("amber", x.approvals + " to approve") : "",
     !usesConnector(x) ? pill("", "Checked by link") : !x.connector.connected ? pill("", "Not connected") : pluginOutdated(x.connector) ? pill("amber", "Connector update") : "",
     x.incidents_open ? pill("red", x.incidents_open + " incident" + (x.incidents_open > 1 ? "s" : "")) : "",
+    x.paused ? pill("amber", "Paused") : "",
   ].filter(Boolean).join(" ") || pill("green", "Nothing pending");
+
+  // Bulk actions on All sites: [key, button label, confirm title, confirm text, danger]
+  const BULK = {
+    scan: ["Run health check", "Run a health check on {n}?", "Each selected site gets a full health check (3 run at the same time; the rest wait in line). Sites already being checked are skipped. Nothing on the websites changes.", false],
+    pause: ["Pause monitoring", "Pause {n}?", "iSigma stops monitoring the key pages, stops automatic health checks, the monthly report and scheduled email reports for these sites until you resume them. Their history, reports and settings are kept.", false],
+    resume: ["Resume monitoring", "Resume {n}?", "Monitoring, automatic health checks, monthly reports and scheduled email reports start again on the usual schedule.", false],
+    delete: ["Delete", "Delete {n}?", "This removes the selected sites and all their health checks, fixes, receipts, reports and schedules from iSigma. Nothing on the websites themselves changes, and an installed Connector plugin stays on WordPress. This cannot be undone.", true],
+  };
+  const siteCount = (n) => `${n} site${n === 1 ? "" : "s"}`;
+  function sitesCsv(list) {
+    const q = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+    const rows = [["Name", "Address", "Grade", "Score", "Last checked", "Waiting for approval", "Fixed (30 days)", "Open incidents", "Connector", "Paused"]]
+      .concat(list.map((x) => [x.name, x.url, x.last_score != null ? gradeOf(x.last_score) : "", x.last_score ?? "", x.last_scan ? new Date(x.last_scan * 1000).toISOString().slice(0, 16).replace("T", " ") : "never",
+        x.approvals || 0, x.fixed_30d || 0, x.incidents_open || 0, x.connector.connected ? "connected" : "not connected", x.paused ? "yes" : "no"]));
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob(["﻿" + rows.map((r) => r.map(q).join(",")).join("\r\n")], { type: "text/csv;charset=utf-8" }));
+    a.download = `isigma-sites-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+  }
 
   function viewSites() {
     const FILTERS = [["all", "All", () => true], ["approve", "Needs approval", (x) => x.approvals], ["running", "Fix running", (x) => x.running],
       ["low", "Grade D or F", (x) => x.last_score != null && x.last_score < 70], ["incident", "Incidents", (x) => x.incidents_open],
-      ["disconnected", "Not connected", (x) => !x.connector.connected], ["update", "Connector update", (x) => pluginOutdated(x.connector)]];
+      ["disconnected", "Not connected", (x) => !x.connector.connected], ["update", "Connector update", (x) => pluginOutdated(x.connector)],
+      ["paused", "Paused", (x) => x.paused]];
     const SORTS = { attention: ["Needs attention first", (a, b) => (b.approvals || 0) + (b.incidents_open || 0) * 5 - (a.approvals || 0) - (a.incidents_open || 0) * 5 || (a.last_score ?? 101) - (b.last_score ?? 101)],
       health: ["Lowest health first", (a, b) => (a.last_score ?? 101) - (b.last_score ?? 101)], name: ["Name A–Z", (a, b) => a.name.localeCompare(b.name)],
       checked: ["Checked longest ago", (a, b) => (a.last_scan || 0) - (b.last_scan || 0)] };
     const st = viewSites.st || (viewSites.st = { q: "", f: "all", sort: "attention", page: 0 });
     const PER = 25;
-    view().innerHTML = `<div class="topbar"><div><div class="eyebrow">Fleet</div><h1>All sites</h1><div class="purpose">Every website under care. Search, filter and open any site.</div></div>
+    // selection survives search, filters and pages; sites that no longer exist drop out
+    st.sel = new Set([...(st.sel || [])].filter((id) => SITES.some((x) => x.id === id)));
+    let rows = [];
+    view().innerHTML = `<div class="topbar"><div><div class="eyebrow">Fleet</div><h1>All sites</h1><div class="purpose">Every website under care. Search, filter and open any site; tick sites to check, pause, export or delete many at once.</div></div>
         <a class="btn primary" href="#/add">+ Add a site</a></div>
       <div class="card" style="padding:0;overflow:hidden">
         <div class="fleet-tools"><div class="fsearch">${svg("search", "")}<input type="text" id="fq" placeholder="Search by name or address…" value="${esc(st.q)}"></div>
           <div class="chips" id="fchips">${FILTERS.map(([k, l, fn]) => `<button class="${st.f === k ? "on" : ""}" data-f="${k}">${l} <span>${SITES.filter(fn).length}</span></button>`).join("")}</div>
           <select id="fsort">${Object.entries(SORTS).map(([k, [l]]) => `<option value="${k}" ${st.sort === k ? "selected" : ""}>${l}</option>`).join("")}</select></div>
-        <div style="overflow-x:auto"><table class="t fleet"><thead><tr><th>Site</th><th>Health</th><th>Status</th><th>Fixed (30 d)</th><th>Checked</th><th></th></tr></thead><tbody id="frows"></tbody></table></div>
+        <div class="bulkbar" id="bulkbar" role="toolbar" aria-label="Bulk actions" hidden>
+          <b id="bsel"></b><span class="small" id="ball"></span>
+          <div class="row bulk-acts">
+            <button class="btn sm" data-bulk="scan">${svg("search", "")} Run health check</button>
+            <select id="bauto" aria-label="How the agent fixes"><option value="">How the agent fixes…</option>${Object.entries(META.autonomy || {}).map(([k, v]) => `<option value="${k}">${esc(v.split(" — ")[0])}</option>`).join("")}</select>
+            <button class="btn sm" data-bulk="pause">Pause monitoring</button>
+            <button class="btn sm" data-bulk="resume">Resume monitoring</button>
+            <button class="btn sm" id="bcsv">Export CSV</button>
+            <button class="btn sm danger" data-bulk="delete">Delete</button>
+            <button class="btn sm ghost" id="bclear">Clear selection</button></div></div>
+        <div style="overflow-x:auto"><table class="t fleet"><thead><tr><th class="cb"><input type="checkbox" id="fall" aria-label="Select all sites on this page"></th><th>Site</th><th>Health</th><th>Status</th><th>Fixed (30 d)</th><th>Checked</th><th></th></tr></thead><tbody id="frows"></tbody></table></div>
         <div class="row between fleet-foot"><span class="small mut" id="fcount"></span><div class="row" id="fpages"></div></div></div>`;
     const draw = () => {
       const t = st.q.trim().toLowerCase();
       const fn = (FILTERS.find((x) => x[0] === st.f) || FILTERS[0])[2];
-      const rows = SITES.filter((x) => fn(x) && (!t || (x.name + " " + x.url).toLowerCase().includes(t))).sort(SORTS[st.sort][1]);
+      rows = SITES.filter((x) => fn(x) && (!t || (x.name + " " + x.url).toLowerCase().includes(t))).sort(SORTS[st.sort][1]);
       const pages = Math.max(1, Math.ceil(rows.length / PER));
       st.page = Math.min(st.page, pages - 1);
-      $("#frows").innerHTML = rows.slice(st.page * PER, st.page * PER + PER).map((x) => `<tr class="click" data-go="#/site/${x.id}">
+      $("#frows").innerHTML = rows.slice(st.page * PER, st.page * PER + PER).map((x) => `<tr class="click ${st.sel.has(x.id) ? "sel" : ""}" data-go="#/site/${x.id}">
+        <td class="cb"><input type="checkbox" data-sel="${x.id}" ${st.sel.has(x.id) ? "checked" : ""} aria-label="Select ${esc(x.name)}"></td>
         <td><span class="site"><span class="grade g-${gradeOf(x.last_score)}">${gradeOf(x.last_score)}</span><span><b>${esc(x.name)}</b><span>${esc(x.url)}</span></span></span></td>
         <td><div class="row" style="gap:8px;flex-wrap:nowrap"><b>${x.last_score ?? "–"}</b><div class="mini-bar"><div class="b-${scoreCls(x.last_score || 0)}" style="width:${x.last_score || 0}%"></div></div></div></td>
         <td>${siteStatus(x)}</td>
         <td>${x.fixed_30d ? `<b>${x.fixed_30d}</b> <span class="mut small">verified</span>` : '<span class="mut small">–</span>'}</td>
         <td class="mut small">${ago(x.last_scan)}</td>
         <td style="text-align:right;white-space:nowrap">${x.approvals ? `<a class="btn sm primary" href="#/site/${x.id}/approvals">Review ${x.approvals}</a>` : `<a class="btn sm" href="#/site/${x.id}">Open</a>`}</td></tr>`).join("")
-        || `<tr><td colspan="6"><div class="empty">${SITES.length ? "No site matches this search or filter." : 'No sites yet. <a href="#/add">Add your first site →</a>'}</div></td></tr>`;
+        || `<tr><td colspan="7"><div class="empty">${SITES.length ? "No site matches this search or filter." : 'No sites yet. <a href="#/add">Add your first site →</a>'}</div></td></tr>`;
       $("#fcount").textContent = `${rows.length} of ${SITES.length} site${SITES.length === 1 ? "" : "s"}`;
       $("#fpages").innerHTML = pages > 1 ? Array.from({ length: pages }, (_, i) => `<button class="btn sm ${i === st.page ? "primary" : ""}" data-p="${i}">${i + 1}</button>`).join("") : "";
       $$("[data-p]").forEach((b) => (b.onclick = () => { st.page = +b.dataset.p; draw(); }));
-      $$("tr.click").forEach((tr) => (tr.onclick = (e) => { if (!e.target.closest("a")) location.hash = tr.dataset.go; }));
+      $$("tr.click").forEach((tr) => (tr.onclick = (e) => { if (!e.target.closest("a, input, td.cb")) location.hash = tr.dataset.go; }));
+      $$("#frows [data-sel]").forEach((c) => (c.onchange = () => { c.checked ? st.sel.add(c.dataset.sel) : st.sel.delete(c.dataset.sel); c.closest("tr").classList.toggle("sel", c.checked); bar(); }));
+      $$("#frows td.cb").forEach((td) => (td.onclick = (e) => { if (e.target === td) { const c = $("input", td); c.checked = !c.checked; c.onchange(); } }));
+      bar();
     };
+    const pageIds = () => rows.slice(st.page * PER, st.page * PER + PER).map((x) => x.id);
+    // the toolbar, the header checkbox and the "select all N" offer follow the selection
+    const bar = () => {
+      const n = st.sel.size, onPage = pageIds(), hdr = $("#fall");
+      const picked = onPage.filter((id) => st.sel.has(id)).length;
+      hdr.checked = onPage.length > 0 && picked === onPage.length;
+      hdr.indeterminate = picked > 0 && picked < onPage.length;
+      hdr.disabled = !onPage.length;
+      $("#bulkbar").hidden = !n;
+      if (!n) return;
+      $("#bsel").textContent = `${siteCount(n)} selected`;
+      const notSel = rows.filter((x) => !st.sel.has(x.id)).length;
+      $("#ball").innerHTML = notSel && hdr.checked ? `<button class="linkbtn" id="ballb">Select all ${rows.length} sites that match</button>` : n === SITES.length && n > 1 ? '<span class="mut">every site is selected</span>' : "";
+      if ($("#ballb")) $("#ballb").onclick = () => { rows.forEach((x) => st.sel.add(x.id)); draw(); };
+      const chosen = SITES.filter((x) => st.sel.has(x.id));
+      $('[data-bulk="pause"]').hidden = !chosen.some((x) => !x.paused);
+      $('[data-bulk="resume"]').hidden = !chosen.some((x) => x.paused);
+    };
+    $("#fall").onchange = (e) => { pageIds().forEach((id) => (e.target.checked ? st.sel.add(id) : st.sel.delete(id))); draw(); };
+    $("#bclear").onclick = () => { st.sel.clear(); draw(); };
+    $("#bcsv").onclick = () => { const l = SITES.filter((x) => st.sel.has(x.id)); sitesCsv(l); toast(`Exported ${siteCount(l.length)}`, 3000, "ok"); };
+    const runBulk = async (btn, action, value, label) => {
+      const chosen = SITES.filter((x) => st.sel.has(x.id));
+      if (!chosen.length) return;
+      const [, title, text, danger] = BULK[action] || [null, `Change ${siteCount(chosen.length)}?`, `The agent will use “${esc(label)}” on the selected sites. You can change it per site in Settings at any time.`, false];
+      const names = chosen.slice(0, 8).map((x) => `<li><b>${esc(x.name)}</b> <span class="mut small">${esc(x.url)}</span></li>`).join("") + (chosen.length > 8 ? `<li class="mut">and ${chosen.length - 8} more</li>` : "");
+      if (!(await confirmBox(title.replace("{n}", siteCount(chosen.length)), `${text}</p><ul class="bulk-names">${names}</ul><p>`,
+        action === "delete" ? `Delete ${siteCount(chosen.length)}` : action === "autonomy" ? "Apply" : BULK[action][0], danger))) return;
+      await act(btn, async () => {
+        const r = await api("/sites/bulk-action", { body: { action, site_ids: chosen.map((x) => x.id), ...(value ? { value } : {}) } });
+        const verb = { delete: "deleted", scan: "queued for a health check", pause: "paused", resume: "resumed", autonomy: "updated" }[action];
+        const bad = r.results.filter((x) => !x.ok), skipped = r.results.filter((x) => x.ok && /already/.test(x.message));
+        toast(`${siteCount(r.done - skipped.length)} ${verb}` + (skipped.length ? ` · ${skipped.length} already being checked` : "") + (bad.length ? ` · ${bad.length} failed: ${bad[0].message}` : ""), 6000, bad.length ? "warn" : "ok");
+        if (action === "delete") r.results.filter((x) => x.ok).forEach((x) => st.sel.delete(x.site_id));
+        SITES = await api("/sites");
+        renderSide((location.hash || "#/").split("/"));
+        $$("#fchips button").forEach((b) => { const f = FILTERS.find((x) => x[0] === b.dataset.f); $("span", b).textContent = SITES.filter(f[2]).length; });
+        st.sel = new Set([...st.sel].filter((id) => SITES.some((x) => x.id === id)));
+        draw();
+      });
+    };
+    $$("[data-bulk]").forEach((b) => (b.onclick = () => runBulk(b, b.dataset.bulk)));
+    $("#bauto").onchange = (e) => { const v = e.target.value; if (!v) return; const label = e.target.selectedOptions[0].textContent; e.target.value = ""; runBulk(null, "autonomy", v, label); };
     $("#fq").oninput = (e) => { st.q = e.target.value; st.page = 0; draw(); };
     $("#fsort").onchange = (e) => { st.sort = e.target.value; draw(); };
     $$("#fchips button").forEach((b) => (b.onclick = () => { st.f = b.dataset.f; st.page = 0; $$("#fchips button").forEach((x) => x.classList.toggle("on", x === b)); draw(); }));
@@ -517,6 +598,15 @@
 
   // ---------------------------------------------------------------- what's new in this version
   const RELEASE = {
+    "2.2.2": [
+      ["chart", "Fix progress in the Fix center", "See how many issues were fixed automatically, after your approval and manually, against what is still open, with a progress bar."],
+      ["wrench", "Clear “fix it manually” messages", "When the agent cannot make a change, the Fix center says so plainly. Fix it yourself, press Mark as fixed manually, and the next health check confirms it."],
+      ["tick", "Bulk select in approvals", "Tick fixes waiting for approval, or select all in an area, then approve or decline them together. The Fix center also has Select all and bulk Mark as fixed manually."],
+      ["grid", "Bulk actions on All sites", "Tick sites, or select all, then run a health check, change how the agent fixes, pause or resume monitoring, export a CSV or delete them, all at once with a confirmation."],
+      ["plug", "Connector download always works", "The isigma-connector.zip button downloads directly, also from a new tab or right after signing in again (it no longer answers “Sign in required”)."],
+      ["file", "Clear WordPress install steps, no guessed links", "Connect WordPress explains each step in WordPress instead of opening /wp-admin, so sites with their own sign-in address work too."],
+      ["wrench", "Approved fixes are confirmed inside WordPress", "After a fix, iSigma reads the setting or version back from WordPress and keeps the change only when it is really there; otherwise it rolls back."],
+    ],
     "2.2.1": [
       ["file", "A clearer, business-focused PDF report", "A clean header, a plain-language summary, the important issues explained in full (why it matters, the exact fix and where we found it), optional items in a short list, and the technical details in an appendix."],
       ["shield", "More exact findings", "Every issue now shows the exact element or file, for example which embedded map has no title or which video makes the page heavy. Requests the browser cancelled itself are no longer reported as broken files."],
@@ -587,7 +677,7 @@
       step(0, "done", `Connected to WordPress ${esc(h.wp_version || "")}`, `Connector ${esc(h.plugin_version)} answered a signed request in ${h.latency_ms} ms${h.outdated ? ` · <b class="c-mid">update to ${esc(H.latest_plugin)} for native fixes</b>` : ""}`);
       await wait(260); step(1, "now", null, "Reading the Connector settings…"); await wait(260);
       if (!h.writes_allowed) {
-        step(1, "bad", "Fixes are switched off in WordPress", `Open <a target="_blank" rel="noopener" href="${esc(site.url)}/wp-admin/options-general.php?page=isigma">WP Admin → Settings → iSigma Connector ↗</a>, tick <b>Allow iSigma to apply fixes</b>, then try again.`);
+        step(1, "bad", "Fixes are switched off in WordPress", `Sign in to your WordPress dashboard, open <b>Settings → iSigma Connector</b>, tick <b>Allow iSigma to apply fixes</b>, save, then try again.`);
         step(2, "", null, "Skipped"); $("#hsnote", m).textContent = "Nothing was changed."; return;
       }
       step(1, "done", null, "The site owner allows iSigma to apply fixes");
@@ -1206,10 +1296,11 @@
     m.className = "modal-bg";
     const close = () => m.parentNode && m.parentNode.removeChild(m);
     m.innerHTML = `<div class="modal" role="dialog" aria-label="Resolve issue"><div class="row between"><h2>Resolve this issue</h2><button class="btn sm" data-close>✕</button></div>
-      <p class="mut small">Resolved issues leave the score and the Fix center, stay listed under “Resolved by you”, and can be reopened any time.
+      <p class="mut small">Resolved issues leave the score and the Fix center (an issue marked fixed manually comes back if the next health check still finds it), stay listed under “Resolved by you”, and can be reopened any time.
       Any fix waiting for approval for this issue is declined. A file marked as a false positive is flagged again if it changes.</p>
       <label style="display:block;margin:10px 0"><input type="radio" name="st" value="false_positive" checked> <b>False positive</b>: this is not a real problem on this site</label>
       <label style="display:block;margin:10px 0"><input type="radio" name="st" value="accepted"> <b>Accepted risk</b>: it is real, but we decided not to fix it (for now)</label>
+      <label style="display:block;margin:10px 0"><input type="radio" name="st" value="fixed_manually"> <b>Fixed manually</b>: we made the change ourselves (the next health check confirms it)</label>
       <label class="small">Reason (shown in reports)<textarea id="rnote" rows="3" style="width:100%" placeholder="e.g. Encoded constant inside the Hostinger plugin's URI library, checked by our developer"></textarea></label>
       <div class="row" style="margin-top:14px"><button class="btn primary" data-go>Mark as resolved</button><button class="btn" data-close>Cancel</button></div></div>`;
     document.body.appendChild(m);
@@ -1845,6 +1936,38 @@
 
   const fixable = (f) => f.fix && f.decision && ["auto", "approval"].includes(f.decision.decision);
 
+  // Shown wherever the agent could not (or never will) make a change: one plain, general instruction.
+  const manualNote = (why) => `<div class="manual-note">${svg("wrench", "")}<div><b>Please fix this manually.</b>
+    ${why ? esc(why) + ". " : "The agent could not make this change on your site, so nothing was changed. "}Make the change yourself in WordPress
+    (or ask your developer or host), then press <b>Mark as fixed manually</b>. The next health check confirms it.</div></div>`;
+  const recheckNote = (f) => f.manual_recheck ? `<div class="attempt warn-again"><b>Still found:</b> you marked this as fixed manually
+    ${ago(f.manual_recheck.marked)}, but the latest health check still finds it, so it is open again.</div>` : "";
+
+  // Fix center scoreboard: fixed automatically / after approval / manually, against what is still open.
+  function fixStatsCard(st) {
+    if (!st || st.fixed + st.open === 0) return "";
+    const parts = [
+      ["Fixed automatically", st.auto, "var(--green)", "The agent fixed these on its own (Autopilot), each with a restore point"],
+      ["Fixed after your approval", st.approved, "var(--blue)", "You approved these and the agent fixed and verified them"],
+      ["Fixed manually", st.manual, "var(--violet)", `Fixed by you or your developer${st.manual ? ` (${st.manual_confirmed} confirmed by a health check)` : ""}`],
+      ["Being fixed now", st.running, "#7fb0dc", "Running right now"],
+      ["Ready for the agent", st.agent, "#e2a640", "The agent can fix these: approve them below"],
+      ["Needs a manual fix", st.needs_manual, "var(--orange)", "The agent tried and could not, or never makes this change"],
+    ];
+    const total = st.fixed + st.open;
+    const bar = parts.filter((p) => p[1]).map(([l, n, c, t]) => `<i style="flex:${n};background:${c}" title="${esc(`${l}: ${n} (${Math.round((n / total) * 100)}%). ${t}`)}"></i>`).join("");
+    const tile = ([l, n, c, t]) => `<div class="fs-tile" title="${esc(t)}"><span class="sw" style="background:${c}"></span><div><b>${n}</b><span>${esc(l)}</span></div></div>`;
+    return `<div class="card fix-stats" style="margin-bottom:16px">
+      <div class="row between" style="align-items:flex-end"><div><h2>Fix progress</h2><p class="mut small" style="margin:4px 0 0">Everything found on this site: what is fixed, and what is still open.</p></div>
+        <div class="fs-pct"><b>${st.percent ?? 0}%</b><span>resolved · ${st.fixed} of ${total}</span></div></div>
+      <div class="fs-bar" role="img" aria-label="${esc(parts.map((p) => `${p[0]}: ${p[1]}`).join(", "))}">${bar}</div>
+      <div class="fs-cols">
+        <div><div class="fs-h">Fixed <b>${st.fixed}</b></div><div class="fs-tiles">${parts.slice(0, 3).map(tile).join("")}</div></div>
+        <div><div class="fs-h">Still open <b>${st.open}</b></div><div class="fs-tiles">${parts.slice(3).filter((p, i) => i || p[1]).map(tile).join("")}</div></div>
+      </div>
+      ${st.dismissed ? `<p class="tiny mut" style="margin:10px 0 0">Not counted: ${st.dismissed} marked as a false positive or an accepted risk.</p>` : ""}</div>`;
+  }
+
   function approvalsTab(d) {
     const s = d.site, sc = d.scan;
     const fs = sc ? sc.findings.filter((f) => f.fix && f.decision && !f.resolution) : [];
@@ -1852,7 +1975,7 @@
     const blocked = fs.filter((f) => !fixable(f));
     const why = [];
     if (!s.connector.connected) why.push(`The iSigma Connector is not connected. <a href="#/site/${s.id}/connect">Connect WordPress →</a>`);
-    else if (s.connector.writes_allowed === false) why.push(`<b>Fixes are switched off in WordPress.</b> Open <a target="_blank" rel="noopener" href="${esc(s.url)}/wp-admin/options-general.php?page=isigma">WP Admin → Settings → iSigma Connector ↗</a>, tick <b>Allow iSigma to apply fixes</b>, press Save, then press <b>Run health check</b> here.`);
+    else if (s.connector.writes_allowed === false) why.push(`<b>Fixes are switched off in WordPress.</b> Sign in to your WordPress dashboard, open <b>Settings → iSigma Connector</b>, tick <b>Allow iSigma to apply fixes</b>, press Save, then press <b>Run health check</b> here.`);
     if (pluginOutdated(s.connector)) why.push(`The Connector on the site is ${esc(s.connector.plugin_version || "old")}; version ${esc(H.latest_plugin)} adds the newest fixes (design patches, database optimization, clearer update errors, fewer false malware alarms). <a href="/api/download/connector.zip">Download it</a> and upload it with “Replace current with uploaded”.`);
     const done = {};
     d.fixes.forEach((x) => { if (!done[x.finding_id]) done[x.finding_id] = x; });
@@ -1862,42 +1985,66 @@
     const row = (f) => {
       const st = done[f.id];
       const ok = fixable(f);
-      const busy = (st && ["running", "queued"].includes(st.status)) || !ok;
       const live = st && ["running", "queued"].includes(st.status);
-      return `<div class="fx-row ${live ? "running" : ""}"><label class="chk"><input type="checkbox" data-sel="${esc(f.id)}" ${busy ? "disabled" : ""}></label>
+      const busy = live || !ok;
+      const handOnly = !ok && ["human", "manual"].includes(f.decision.decision);
+      return `<div class="fx-row ${live ? "running" : ""}"><label class="chk"><input type="checkbox" data-sel="${esc(f.id)}" ${live ? "disabled" : ""}></label>
         <span class="pri ${f.priority}">${f.priority}</span>
         <div class="fx-main"><b>${esc(f.title)}</b><div class="small mut">${esc(f.change || f.action)}</div>
+          ${recheckNote(f)}
           ${f.last_attempt ? `<div class="attempt"><b>${f.last_attempt.status === "rolled_back" ? "Last try was rolled back" : "Last try failed"} ${ago(f.last_attempt.time)}:</b> ${esc(f.last_attempt.message)}
             <div><b>What to do:</b> ${esc(f.last_attempt.hint)} <a href="#/fix/${esc(f.last_attempt.fix_id)}">Receipt →</a></div>
-            <div class="tiny mut">Autopilot will not retry this on its own for 7 days.</div></div>` : ""}</div>
+            ${manualNote()}
+            <div class="tiny mut">Autopilot will not retry this on its own for 7 days.</div></div>`
+          : handOnly ? `<div class="attempt">${manualNote(f.decision.reason)}</div>` : ""}</div>
         <div class="row fx-acts">${f.decision.tier === "L2" ? pill("amber", "Higher risk") : pill("green", "Low risk")}
           ${live ? `<a href="#/fix/${esc(st.id)}" style="text-decoration:none">${fixProgress(st, true)}</a>` : st && !(f.last_attempt && st.id === f.last_attempt.fix_id) ? statusPill(st.status) : ""}
-          <button class="btn sm" data-resolve="${esc(f.id)}" title="False positive or accepted risk">Resolve…</button>
+          ${f.last_attempt || !ok ? `<button class="btn sm" data-manual="${esc(f.id)}">Mark as fixed manually</button>` : ""}
+          <button class="btn sm" data-resolve="${esc(f.id)}" title="False positive, accepted risk or fixed manually">Resolve…</button>
           ${ok ? `<button class="btn sm primary" data-fix="${esc(f.id)}" ${busy ? "disabled" : ""}>${f.last_attempt ? "Retry (preview first)" : st && st.status === "awaiting_approval" ? "Preview &amp; approve (waiting)" : "Preview &amp; approve"}</button>`
-               : `<span class="small mut" title="${esc(f.decision.reason)}">Blocked: ${esc(f.decision.reason)}</span>`}</div></div>`;
+               : handOnly ? "" : `<span class="small mut" title="${esc(f.decision.reason)}">Blocked: ${esc(f.decision.reason)}</span>`}</div></div>`;
     };
+    // The approval list, grouped by area like the Fix center, with tick boxes for bulk approve / decline.
+    const fById = Object.fromEntries((sc ? sc.findings : []).map((f) => [f.id, f]));
+    const waitGroups = (() => {
+      const by = {};
+      d.approvals.forEach((x) => (by[x.category in CAT ? x.category : "_"] = by[x.category in CAT ? x.category : "_"] || []).push(x));
+      return [...Object.keys(CAT), "_"].filter((c) => by[c]).map((c) => `<div class="fx-group" data-wgroup><div class="row between"><h3>${esc(CAT[c] || "Other")} <span class="mut small">(${by[c].length})</span></h3>
+        <button class="btn sm" data-wselcat>Select all in ${esc(CAT[c] || "Other")}</button></div>
+        ${by[c].map((x) => { const p = (fById[x.finding_id] || {}).priority || ""; return `<div class="fx-row"><label class="chk"><input type="checkbox" data-wsel="${esc(x.id)}"></label>
+          <span class="pri ${esc(p)}">${esc(p)}</span>
+          <div class="fx-main"><b>${esc(x.title)}</b><div class="small mut">${esc(x.change || "")}${x.impact ? " · " + esc(x.impact) : ""}</div></div>
+          <div class="row fx-acts">${x.tier === "L2" ? pill("amber", "Higher risk") : pill("green", "Low risk")}
+            <a class="btn sm" href="#/fix/${esc(x.id)}">Details</a><button class="btn sm" data-reject="${esc(x.id)}">Decline</button><button class="btn sm primary" data-approve="${esc(x.id)}">Approve</button></div></div>`; }).join("")}</div>`).join("");
+    })();
     const groups = Object.keys(CAT).map((c) => {
       const items = open.filter((f) => f.category === c);
       return items.length ? `<div class="fx-group"><div class="row between"><h3>${CAT[c]} <span class="mut small">(${items.length})</span></h3>
         <button class="btn sm" data-selcat="${c}">Select all in ${esc(CAT[c])}</button></div>${items.map(row).join("")}</div>` : "";
     }).join("");
     return `${!s.connector.connected ? `<div class="notice warn" style="margin-bottom:16px"><b>Connect WordPress first.</b> Until the iSigma Connector is installed the agent can only report. <a href="#/site/${s.id}/connect">Connect →</a></div>` : ""}
-      ${d.approvals.length ? `<div class="card" style="margin-bottom:16px"><div class="row between"><h2>Waiting for your approval (${d.approvals.length})</h2>
-        <button class="btn primary" id="apwait">Approve all waiting</button></div>${d.approvals.map(decisionCard).join("")}</div>` : ""}
+      ${fixStatsCard(d.fix_stats)}
+      ${d.approvals.length ? `<div class="card" style="margin-bottom:16px"><div class="row between" style="align-items:flex-start"><div><h2>Waiting for your approval (${d.approvals.length})</h2>
+        <p class="mut small" style="margin:4px 0 0">Tick the fixes you want, or use <b>Select all</b> in an area, then approve or decline them together.</p></div>
+        <div class="row"><span class="mut small" id="wcount">0 selected</span><button class="btn" id="wdecl" disabled>Decline selected</button>
+          <button class="btn" id="wapsel" disabled>Approve selected</button><button class="btn primary" id="apwait">Approve all waiting</button></div></div>${waitGroups}</div>` : ""}
       <div class="card"><div class="row between" style="align-items:flex-start"><div><h2>Fix center</h2>
         <p class="mut small" style="max-width:620px">Pick what the agent fixes. Nothing runs until you approve. Each fix: <b>restore point → change → checks on your key pages
-        (and official-file check for updates) → kept, or rolled back automatically</b>. Use <b>Preview</b> to see the effect first.</p></div>
-        <div class="row"><span class="mut small" id="selcount">0 selected</span><button class="btn" id="apsel" disabled>Approve selected</button>
+        (and official-file check for updates) → kept, or rolled back automatically</b>. Use <b>Preview</b> to see the effect first.
+        If the agent cannot fix something, it says so: fix it yourself, then press <b>Mark as fixed manually</b>.</p></div>
+        <div class="row"><button class="btn" id="selall" ${open.length ? "" : "disabled"}>Select all</button><span class="mut small" id="selcount">0 selected</span><button class="btn" id="apsel" disabled>Approve selected</button>
           <button class="btn primary" id="apall" ${ready.length ? "" : "disabled"}>Approve all (${ready.length})</button></div></div>
         ${why.length ? `<div class="notice warn" style="margin-top:14px"><b>${blocked.length ? `Why ${blocked.length} fix${blocked.length === 1 ? " is" : "es are"} blocked:` : "Good to know before you approve:"}</b><ul style="margin:6px 0 0 18px">${why.map((w) => `<li>${w}</li>`).join("")}</ul></div>` : ""}
         ${groups || `<div class="empty">${sc ? "Nothing left for the agent to fix." : "Run a health check first."}</div>`}</div>
-      ${manual.length ? `<details class="card" style="margin-top:16px"><summary style="cursor:pointer"><b>Needs you or an expert (${manual.length})</b>
+      ${manual.length ? `<details class="card" style="margin-top:16px" open><summary style="cursor:pointer"><b>Needs you or an expert (${manual.length})</b>
         <span class="mut small"> · DNS, hosting, content or code changes the agent never makes on its own</span></summary>
-        <div style="margin-top:12px">${manual.map((f) => `<div class="fx-row"><span></span><span class="pri ${f.priority}">${f.priority}</span>
-          <div class="fx-main"><b>${esc(f.title)}</b><div class="small mut">${esc(f.action)}</div></div>
-          <div class="row fx-acts"><span class="small mut">${esc(f.decision ? (DECISION[f.decision.decision] || ["", ""])[1] : "")}</span><button class="btn sm" data-resolve="${esc(f.id)}">Resolve…</button></div></div>`).join("")}</div></details>` : ""}
+        <div class="row between" style="margin-top:12px"><p class="mut small" style="margin:0">The agent never makes these changes itself. Fix them manually (or ask your developer or host), then press <b>Mark as fixed manually</b>: the next health check confirms it.</p>
+          <button class="btn sm" data-selman>Select all here</button></div>
+        <div class="fx-group" style="margin-top:8px">${manual.map((f) => `<div class="fx-row"><label class="chk"><input type="checkbox" data-sel="${esc(f.id)}"></label><span class="pri ${f.priority}">${f.priority}</span>
+          <div class="fx-main"><b>${esc(f.title)}</b><div class="small mut">${esc(f.action)}</div>${recheckNote(f)}</div>
+          <div class="row fx-acts"><span class="small mut">${esc(f.decision ? (DECISION[f.decision.decision] || ["", ""])[1] : "")}</span><button class="btn sm" data-manual="${esc(f.id)}">Mark as fixed manually</button><button class="btn sm" data-resolve="${esc(f.id)}">Resolve…</button></div></div>`).join("")}</div></details>` : ""}
       ${resolvedList.length ? `<details class="card" style="margin-top:16px"><summary style="cursor:pointer"><b>Resolved by you (${resolvedList.length})</b>
-        <span class="mut small"> · false positives and accepted risks: not counted in the score, listed in reports</span></summary>
+        <span class="mut small"> · fixed manually, false positives and accepted risks: not counted in the score, listed in reports</span></summary>
         <div style="margin-top:12px">${resolvedList.map((f) => `<div class="fx-row"><span></span><span class="pri ${f.priority}">${f.priority}</span>
           <div class="fx-main"><b>${esc(f.title)}</b><div class="small mut">${esc(f.resolution.label)}${f.resolution.note ? ": " + esc(f.resolution.note) : ""} · ${ago(f.resolution.time)}</div></div>
           <div class="row fx-acts"><button class="btn sm" data-reopen="${esc(f.id)}">Reopen</button></div></div>`).join("")}</div></details>` : ""}`;
@@ -1907,14 +2054,50 @@
     const s = d.site;
     const sel = () => $$("[data-sel]:checked").map((c) => c.dataset.sel);
     const bar = document.createElement("div");
-    bar.className = "selbar"; bar.innerHTML = `<span id="sbn"></span><button class="btn sm ghost" id="sbclear">Clear</button><button class="btn sm primary" id="sbgo">Approve selected</button>`;
+    bar.className = "selbar"; bar.innerHTML = `<span id="sbn"></span><button class="btn sm ghost" id="sbclear">Clear</button>
+      <button class="btn sm" id="sbman">Mark as fixed manually</button><button class="btn sm primary" id="sbgo">Approve selected</button>`;
     view().appendChild(bar);
     const upd = () => { const n = sel().length; $("#selcount").textContent = n + " selected"; $("#apsel").disabled = !n; $("#apsel").textContent = n ? `Approve selected (${n})` : "Approve selected";
-      bar.classList.toggle("on", n > 0); $("#sbn", bar).innerHTML = `<b>${n}</b> fix${n === 1 ? "" : "es"} selected`; };
-    $("#sbclear", bar).onclick = () => { $$("[data-sel]:checked").forEach((c) => (c.checked = false)); upd(); };
+      bar.classList.toggle("on", n > 0); $("#sbn", bar).innerHTML = `<b>${n}</b> issue${n === 1 ? "" : "s"} selected`;
+      const all = $$("[data-sel]:not(:disabled)"); if ($("#selall")) $("#selall").textContent = all.length && all.every((c) => c.checked) ? "Clear selection" : "Select all"; };
+    const clearSel = () => { $$("[data-sel]:checked").forEach((c) => (c.checked = false)); upd(); };
+    $("#sbclear", bar).onclick = clearSel;
     $("#sbgo", bar).onclick = () => $("#apsel").click();
     $$("[data-sel]").forEach((c) => (c.onchange = upd));
-    $$("[data-selcat]").forEach((b) => (b.onclick = () => { $$(`.fx-group`).forEach((g) => { if (g.contains(b)) $$("[data-sel]:not(:disabled)", g).forEach((c) => (c.checked = true)); }); upd(); }));
+    const tickIn = (g) => { $$("[data-sel]:not(:disabled)", g).forEach((c) => (c.checked = true)); upd(); };
+    $$("[data-selcat]").forEach((b) => (b.onclick = () => tickIn(b.closest(".fx-group"))));
+    $$("[data-selman]").forEach((b) => (b.onclick = () => tickIn(b.closest("details"))));
+    if ($("#selall")) $("#selall").onclick = () => { const all = $$("[data-sel]:not(:disabled)"); if (all.every((c) => c.checked)) clearSel(); else tickIn(view()); };
+    const findingsAll = Object.fromEntries((d.scan ? d.scan.findings : []).map((f) => [f.id, f]));
+    const markManual = async (ids, btn) => {
+      const items = ids.map((i) => findingsAll[i]).filter(Boolean);
+      if (!items.length) return;
+      const names = items.slice(0, 8).map((f) => `<li>${esc(f.title)}</li>`).join("") + (items.length > 8 ? `<li class="mut">and ${items.length - 8} more</li>` : "");
+      if (!(await confirmBox(items.length === 1 ? "Mark as fixed manually?" : `Mark ${items.length} issues as fixed manually?`,
+        `Only do this after the change was made on the site (by you, your developer or your host). They move to “Resolved by you” and count as fixed manually.
+         The next health check confirms it, or opens the issue again if it is still there.</p><ul class="bulk-names">${names}</ul><p>`, "Mark as fixed manually"))) return;
+      act(btn, async () => {
+        const r = await api(`/sites/${s.id}/findings/resolve-many`, { body: { finding_ids: items.map((f) => f.id), status: "fixed_manually" } });
+        toast(`${r.done.length} marked as fixed manually${r.skipped.length ? ` · ${r.skipped.length} skipped: ${r.skipped[0].reason}` : ""}`, 5000);
+        viewSite(s.id, "approvals");
+      });
+    };
+    $$("[data-manual]").forEach((b) => (b.onclick = () => markManual([b.dataset.manual], b)));
+    $("#sbman", bar).onclick = (e) => markManual(sel(), e.target);
+    // Waiting for approval: tick boxes, select all per area, approve or decline the selection.
+    const wsel = () => $$("[data-wsel]:checked").map((c) => c.dataset.wsel);
+    const wupd = () => { const n = wsel().length; if (!$("#wcount")) return; $("#wcount").textContent = n + " selected";
+      $("#wapsel").disabled = $("#wdecl").disabled = !n; $("#wapsel").textContent = n ? `Approve selected (${n})` : "Approve selected"; };
+    $$("[data-wsel]").forEach((c) => (c.onchange = wupd));
+    $$("[data-wselcat]").forEach((b) => (b.onclick = () => { const g = b.closest("[data-wgroup]"); const cs = $$("[data-wsel]", g); const on = !cs.every((c) => c.checked);
+      cs.forEach((c) => (c.checked = on)); b.textContent = (on ? "Clear " : "Select all in ") + b.textContent.replace(/^(Clear |Select all in )/, ""); wupd(); }));
+    if ($("#wapsel")) $("#wapsel").onclick = () => { const ids = wsel(); const list = d.approvals.filter((x) => ids.includes(x.id));
+      approveFlow(s.id, { title: `Approve ${list.length} fix${list.length === 1 ? "" : "es"}?`, items: list.map((x) => ({ change: x.change || x.title, note: x.tier === "L2" ? "(higher risk)" : "" })),
+        ok: `Approve ${list.length} and fix`, run: async () => { const r = await api(`/sites/${s.id}/approvals/approve-all`, { body: { fix_ids: ids } });
+          if (r.skipped) toast(`${r.skipped} could not be approved`, 5000, "warn"); return r.ids || []; } }); };
+    if ($("#wdecl")) $("#wdecl").onclick = async (e) => { const ids = wsel();
+      if (!(await confirmBox(`Decline ${ids.length} fix${ids.length === 1 ? "" : "es"}?`, "The agent will not apply them and nothing changes on the site. The issues stay in the Fix center, so you can approve them later.", "Decline"))) return;
+      act(e.target, async () => { const r = await api(`/sites/${s.id}/approvals/decline`, { body: { fix_ids: ids } }); toast(`${r.declined} declined`); viewSite(s.id, "approvals"); }); };
     const batch = async (body, btn) => act(btn, async () => {
       const r = await api(`/sites/${s.id}/fixes/batch`, { body });
       const ids = r.started.map((x) => x.fix_id).filter(Boolean);
@@ -1944,7 +2127,7 @@
     if ($("#apsel")) $("#apsel").onclick = (e) => confirmBatch(sel(), { finding_ids: sel() }, e.target);
     if ($("#apall")) $("#apall").onclick = (e) => confirmBatch(Object.values(findingsById).filter(fixable).map((f) => f.id), { all: true }, e.target);
     if ($("#apwait")) $("#apwait").onclick = () => approveFlow(s.id, { title: `Approve all ${d.approvals.length} waiting fixes?`, items: d.approvals.map((x) => ({ change: x.change || x.title })),
-      ok: `Approve ${d.approvals.length} and fix`, run: async () => { const r = await api(`/sites/${s.id}/approvals/approve-all`, { body: {} }); return r.approved ? d.approvals.map((x) => x.id) : []; } });
+      ok: `Approve ${d.approvals.length} and fix`, run: async () => { const r = await api(`/sites/${s.id}/approvals/approve-all`, { body: {} }); return r.ids || []; } });
     $$("[data-preview]").forEach((b) => (b.onclick = () => openPreview(s, b.dataset.preview)));
     bindFixButtons(view(), s);
   }
@@ -2273,8 +2456,20 @@ GRANT SELECT ON performance_schema.* TO 'isigma_ro'@'%';   -- optional: slowest 
     return `<div class="grid g-main"><div class="card"><h2>Connect WordPress</h2><p class="mut">The free iSigma Connector plugin lets the agent see inactive plugins and internal settings, and apply fixes with restore points. Every request is signed with your site's key; nothing changes until you allow fixes.</p>
         <div class="connect-steps" style="margin-top:18px">
           <div><div><b>Download the plugin</b><p class="mut small" style="margin:4px 0 8px">A small zip file you upload to WordPress.</p><a class="btn sm primary" href="/api/download/connector.zip">Download isigma-connector.zip</a></div></div>
-          <div><div><b>Upload and activate it</b><p class="mut small" style="margin:4px 0 8px">WP Admin → Plugins → Add New → Upload Plugin → choose the zip → Install → Activate.</p><a class="btn sm" target="_blank" rel="noopener" href="${esc(s.url)}/wp-admin/plugin-install.php?tab=upload">Open your plugin upload page ↗</a></div></div>
-          <div><div><b>Copy the Site Key and allow fixes</b><p class="mut small" style="margin:4px 0 8px">WP Admin → Settings → iSigma Connector. Copy the key. Tick “Allow iSigma to apply fixes” if you want the agent to fix things (you can switch it off any time).</p><a class="btn sm" target="_blank" rel="noopener" href="${esc(s.url)}/wp-admin/options-general.php?page=isigma">Open iSigma settings ↗</a></div></div>
+          <div><div><b>Upload and activate it in WordPress</b>
+            <ol class="small" style="margin:6px 0 4px;padding-left:18px;line-height:1.6">
+              <li>Sign in to your WordPress dashboard the way you normally do. Many sites use their own sign-in address (for example <code>/login</code> or <code>/my-admin</code> set by a security plugin, or a separate admin domain), so use the address you already know; iSigma does not guess it.</li>
+              <li>In the left menu choose <b>Plugins</b> → <b>Add New Plugin</b>, then press <b>Upload Plugin</b> at the top of the page.</li>
+              <li>Press <b>Choose File</b>, pick <b>isigma-connector.zip</b> from your Downloads folder (do not unzip it), then press <b>Install Now</b>.</li>
+              <li>When it finishes, press <b>Activate Plugin</b>. Already installed? WordPress asks to <b>Replace current with uploaded</b>: accept it; your Site Key and settings are kept.</li>
+            </ol>
+            <p class="mut tiny" style="margin:0">No “Upload Plugin” button? Your host or a setting (DISALLOW_FILE_MODS) blocks uploads: upload the unzipped <code>isigma-connector</code> folder to <code>wp-content/plugins/</code> with your host's file manager or FTP, then activate it under Plugins.</p></div></div>
+          <div><div><b>Copy the Site Key and allow fixes</b>
+            <ol class="small" style="margin:6px 0 4px;padding-left:18px;line-height:1.6">
+              <li>Still in WordPress, open <b>Settings</b> → <b>iSigma Connector</b> in the left menu.</li>
+              <li>Copy the 64-character <b>Site Key</b>. It is created by your own site and is never sent anywhere until you paste it below.</li>
+              <li>To let the agent apply approved fixes, tick <b>Allow iSigma to apply fixes</b> and save. Without it iSigma can only read (you can switch it off at any time).</li>
+            </ol></div></div>
           <div><form id="cnf" class="stack"><b>Paste the key here</b><input type="password" name="key" placeholder="64-character Site Key" autocomplete="off" required>
             <details><summary class="small" style="cursor:pointer">Optional: staging copy (changes are tested there first)</summary><div class="stack" style="margin-top:10px">
               <input type="text" name="staging_url" placeholder="https://staging.yoursite.com"><input type="password" name="staging_key" placeholder="Staging Site Key"></div></details>
@@ -2303,6 +2498,7 @@ GRANT SELECT ON performance_schema.* TO 'isigma_ro'@'%';   -- optional: slowest 
         <span class="mut small">The home page is always checked. Add the pages that earn money: contact or booking form, shop, cart, checkout.</span></div>
       <div class="grid g2"><div class="field"><label>Monitor every (minutes)</label><input type="number" name="monitor_minutes" min="5" value="${s.monitor_minutes}"></div>
         <div class="field"><label>Full health check every (hours)</label><input type="number" name="scan_hours" min="1" value="${s.scan_hours}"></div></div>
+      <label class="row" style="gap:8px;align-items:center"><input type="checkbox" name="paused" ${s.paused ? "checked" : ""} style="width:auto"> <span><b>Pause monitoring</b> <span class="mut small">no key-page checks, automatic health checks or monthly report until you untick it (history is kept)</span></span></label>
       <div class="row between"><button class="btn primary">Save settings</button><button type="button" class="btn danger" id="del">Delete site</button></div></form>`;
   }
 
@@ -2328,7 +2524,7 @@ GRANT SELECT ON performance_schema.* TO 'isigma_ro'@'%';   -- optional: slowest 
       $$("#sf input[name=platform]").forEach((i) => (i.onchange = () => $$("#sf .plat").forEach((o) => o.classList.toggle("on", o.contains(i) && i.checked))));
       $("#sf").onsubmit = (e) => { e.preventDefault(); const f = e.target; act(f.querySelector("button"), async () => {
         await api(`/sites/${id}`, { method: "PATCH", body: { name: f.name.value, contact_email: f.contact_email.value.trim(), autonomy: f.autonomy.value, key_pages: f.key_pages.value.split("\n"),
-          monitor_minutes: +f.monitor_minutes.value, scan_hours: +f.scan_hours.value,
+          monitor_minutes: +f.monitor_minutes.value, scan_hours: +f.scan_hours.value, paused: f.paused.checked,
           ...(f.querySelector("input[name=platform]:checked") && f.querySelector("input[name=platform]:checked").value !== "auto" ? { platform: f.querySelector("input[name=platform]:checked").value } : {}),
           ...(f.check_mode ? { check_mode: f.check_mode.value } : {}) } }); toast("Saved"); route(); }); };
       $("#del").onclick = (e) => act(e.target, async () => { if (!(await confirmBox("Delete this site?", "This removes the site and all its health checks, fixes, receipts and reports from iSigma. Nothing on the website itself changes. This cannot be undone.", "Delete the site", true))) return; await api(`/sites/${id}`, { method: "DELETE" }); location.hash = "#/"; });

@@ -87,7 +87,8 @@ def make_app() -> FastAPI:
             return {"core": {"version": "6.9", "update": None},
                     "plugins": [{"slug": k, "name": k, **v} for k, v in s["plugins"].items()],
                     "themes": [{"stylesheet": "t", "name": "T", "version": "1.0", "active": True, "update": None}],
-                    "health": {"php_version": "8.3.1", "file_edit_enabled": True, "admin_users": ["owner"]}}
+                    "health": {"php_version": "8.3.1", "file_edit_enabled": True, "admin_users": ["owner"],
+                               "toggles": dict(s["toggles"])}}
         if route == "malware-scan":
             # two chunks, like the real chunked scan; one web shell in uploads
             state["mscan"] = 0 if p.get("reset") else state.get("mscan", 0) + 1

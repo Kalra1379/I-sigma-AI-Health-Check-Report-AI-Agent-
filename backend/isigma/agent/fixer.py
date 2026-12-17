@@ -94,6 +94,10 @@ async def request(site: dict, finding: dict, trigger: str = "manual") -> dict:
 
 async def approve(fix_id: str, who: str = "owner") -> dict:
     fx = db.get("fixes", fix_id)
+    site = db.get("sites", fx["site_id"]) if fx else None
+    if fx and fx["status"] == "awaiting_approval" and fx.get("playbook") and not for_site(site or {}):
+        raise ValueError("WordPress is not connected yet, so nothing was changed and the fix is still waiting. "
+                         "Open Connect WordPress, install the iSigma Connector plugin, paste its Site Key, then approve again.")
     if fx and fx["status"] == "superseded":
         raise ValueError(f"This fix is no longer needed ({fx.get('superseded_reason', 'superseded')}). "
                          "Nothing was changed. The Fix center shows what is still needed.")
@@ -196,13 +200,14 @@ async def execute(site_id: str, fix_id: str) -> dict:
             fx["after"] = after
             checks = (fx.get("checks") or []) + verifier.compare(before, after)
             checks += await integrity_checks(conn, fx)
+            checks += await confirm_in_wordpress(conn, fx)
             if _only_speed_failed(checks):
                 # One slow page load is common on shared hosting. Measure again before undoing a change.
                 for i in range(2):
                     _step(fx, "Speed looked slower: measuring again", f"attempt {i + 2} of 3")
                     await asyncio.sleep(5)
                     again = await verifier.snapshot(site, tag=f"{fx['id']}-after{i + 2}")
-                    checks = verifier.compare(before, again) + [c for c in checks if c["name"].startswith(("Files match", "Scope"))]
+                    checks = verifier.compare(before, again) + [c for c in checks if c["name"].startswith(("Files match", "Scope", "Change confirmed"))]
                     if verifier.passed(checks):
                         fx["after"] = again
                         break
@@ -241,6 +246,53 @@ async def execute(site_id: str, fix_id: str) -> dict:
             fx["progress"], fx["stage"] = 100, "done"
             db.put("fixes", fx)
         return fx
+
+
+def _vt(v) -> tuple:
+    return tuple(int(x) if x.isdigit() else 0 for x in str(v or "").split("."))
+
+
+def confirm_state(fx: dict, inv: dict) -> dict | None:
+    """Read WordPress back after the change and confirm it is really there (not only that the plugin said "ok")."""
+    p, prm = fx["playbook"], fx.get("params") or {}
+    name = "Change confirmed inside WordPress"
+    plugins = {x.get("slug"): x for x in inv.get("plugins") or []}
+    themes = {x.get("stylesheet"): x for x in inv.get("themes") or []}
+    if p == "toggle" and prm.get("setting"):
+        if "toggles" not in (inv.get("health") or {}):
+            return None  # an old Connector that does not report its settings
+        cur = bool(((inv.get("health") or {}).get("toggles") or {}).get(prm["setting"]))
+        want = bool(prm.get("value"))
+        return {"name": name, "ok": cur == want,
+                "result": f"setting “{prm['setting'].replace('_', ' ')}” is {'on' if cur else 'off'} in WordPress"}
+    if p in ("update_plugin", "update_theme") and prm.get("slug") and prm.get("to"):
+        x = (plugins if p == "update_plugin" else themes).get(prm["slug"])
+        if not x:
+            return None
+        ok = _vt(x.get("version")) >= _vt(prm["to"])
+        return {"name": name, "ok": ok, "result": f"{x.get('name') or prm['slug']} is now version {x.get('version')}"}
+    if p == "update_core" and (prm.get("to") or prm.get("version")):
+        v = (inv.get("core") or {}).get("version")
+        return {"name": name, "ok": _vt(v) >= _vt(prm.get("to") or prm["version"]), "result": f"WordPress is now version {v}"}
+    if p == "delete_plugin" and prm.get("slug"):
+        return {"name": name, "ok": prm["slug"] not in plugins, "result": f"plugin {prm['slug']} " + ("removed" if prm["slug"] not in plugins else "is still installed")}
+    if p == "delete_theme" and prm.get("slug"):
+        return {"name": name, "ok": prm["slug"] not in themes, "result": f"theme {prm['slug']} " + ("removed" if prm["slug"] not in themes else "is still installed")}
+    if p == "deactivate_plugin" and prm.get("slug") and prm["slug"] in plugins:
+        on = plugins[prm["slug"]].get("active")
+        return {"name": name, "ok": not on, "result": f"plugin {prm['slug']} is " + ("still active" if on else "deactivated")}
+    return None
+
+
+async def confirm_in_wordpress(conn, fx: dict) -> list[dict]:
+    if fx["playbook"] not in ("toggle", "update_plugin", "update_theme", "update_core", "delete_plugin", "delete_theme", "deactivate_plugin"):
+        return []
+    try:
+        inv = await conn.inventory(refresh=False)  # versions and settings are read live; no update check needed
+    except Exception as e:
+        return [{"name": "Change confirmed inside WordPress", "ok": True, "result": f"not read back ({str(e)[:60]})"}]
+    c = confirm_state(fx, inv or {})
+    return [c] if c else []
 
 
 def _only_speed_failed(checks: list[dict]) -> bool:

@@ -105,6 +105,11 @@ def enrich(scan: dict, site: dict | None) -> dict:
                              "reason": f"Marked as {f['resolution']['label'].lower()} by {r.get('by', 'you')}"}
         else:
             f.pop("resolution", None)
+        again = ((site or {}).get("manual_rechecks") or {}).get(f["id"])
+        if again and not r:
+            f["manual_recheck"] = again
+        else:
+            f.pop("manual_recheck", None)
     if scan.get("status") == "done" and scan.get("score"):
         if _drop_false_positives(scan) or set(CATEGORIES) - set(scan["score"].get("categories", {})):
             scan["score"] = score(scan["findings"])  # older check with since-corrected findings, or a new category
@@ -172,7 +177,8 @@ async def start_scan(site: dict | None, url: str, deep: bool = True, autopilot: 
                                      db_conn=(site or {}).get("db_conn"), platform=(site or {}).get("platform") or platform)
             res.update(id=scan["id"], site_id=sid, started=scan["started"], progress=100, step="Done")
             res["narrative"] = await brain.headline(res)
-            enrich(res, site)
+            fresh = (memory.recheck_manual(sid, res) or site) if site else None  # confirm or reopen issues fixed by hand
+            enrich(res, fresh)
             cur = db.get("sites", sid) if site else None
             last = (db.get("scans", cur["last_scan_id"]) if cur and cur.get("last_scan_id") else None) or {}
             newer = last.get("id") != scan["id"] and last.get("started", 0) > scan["started"]
@@ -219,6 +225,57 @@ async def start_scan(site: dict | None, url: str, deep: bool = True, autopilot: 
 
     _running[scan["id"]] = asyncio.create_task(job())
     return scan
+
+
+def fix_stats(site: dict, scan: dict | None) -> dict:
+    """The Fix center scoreboard. Fixed: changes the agent made and verified (on its own on Autopilot, or after
+    a person approved them) and issues people fixed by hand. Still open (latest health check): issues the agent
+    can fix, and issues that need a manual fix (the agent tried and could not, or never makes that change).
+    `scan` must already be enriched. One change shared by several issues counts once."""
+    fixes = db.find("fixes", site["id"], limit=3000)
+    auto = approved = 0
+    seen: set[str] = set()
+    for fx in fixes:  # newest first
+        if (fx.get("status") != "verified" or not fx.get("playbook") or fx["playbook"] == "rollback"
+                or str(fx.get("finding_id", "")).startswith("incident.")):
+            continue
+        k = memory.key(fx)
+        if k in seen:
+            continue
+        seen.add(k)
+        if fx.get("trigger") == "autopilot" and not fx.get("approved_by"):
+            auto += 1
+        else:
+            approved += 1
+    res = (site.get("resolutions") or {}).values()
+    manual = [r for r in res if r.get("status") == "fixed_manually"]
+    live = {memory.key(fx) for fx in fixes if fx.get("status") in ("running", "queued")}
+    agent = needs_manual = running = 0
+    seen = set()
+    for f in (scan or {}).get("findings", []):
+        if f.get("resolution"):
+            continue
+        if f.get("fix"):
+            k = memory.key(f["fix"])
+            if k in seen:
+                continue
+            seen.add(k)
+            dec = (f.get("decision") or {}).get("decision")
+            if k in live:
+                running += 1
+            elif f.get("last_attempt") or dec in ("human", "manual"):
+                needs_manual += 1
+            else:
+                agent += 1
+        elif f["severity"] != "info":
+            needs_manual += 1
+    fixed = auto + approved + len(manual)
+    left = agent + needs_manual + running
+    return {"auto": auto, "approved": approved, "manual": len(manual),
+            "manual_confirmed": sum(1 for r in manual if r.get("confirmed")),
+            "dismissed": sum(1 for r in res if r.get("status") in ("false_positive", "accepted")),
+            "agent": agent, "needs_manual": needs_manual, "running": running,
+            "fixed": fixed, "open": left, "percent": round(fixed / (fixed + left) * 100) if fixed + left else None}
 
 
 def site_summary(site: dict) -> dict:

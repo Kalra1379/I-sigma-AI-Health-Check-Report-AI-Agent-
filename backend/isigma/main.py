@@ -54,9 +54,11 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="iSigma", version=__version__, lifespan=lifespan)
 app.add_middleware(CORSMiddleware, allow_origins=settings.allowed_origins, allow_methods=["*"], allow_headers=["*"])
-PUBLIC = ("/api/health", "/api/check", "/api/scans/", "/api/auth/", "/api/public/")
+# The Connector zip is the plugin's public source code (no keys inside: each site makes its own Site Key),
+# so it downloads with a plain link, also from a new tab, an email or a fresh browser.
+PUBLIC = ("/api/health", "/api/check", "/api/scans/", "/api/auth/", "/api/public/", "/api/download/connector.zip")
 # Paths a company admin may use before the plan is paid (to pay, see who is signed in, or sign out)
-UNPAID_OK = ("/api/auth/", "/api/public/", "/api/health", "/api/meta")
+UNPAID_OK = ("/api/auth/", "/api/public/", "/api/health", "/api/meta", "/api/download/connector.zip")
 SUPER_ONLY = ("/api/settings/", "/api/companies")
 
 
@@ -254,13 +256,62 @@ async def add_sites_bulk(body: dict = Body(...)):
     return {"results": out, "added": sum(r["status"] == "added" for r in out)}
 
 
+BULK_ACTIONS = ("delete", "scan", "pause", "resume", "autonomy")
+
+
+@app.post("/api/sites/bulk-action")
+async def sites_bulk_action(body: dict = Body(...)):
+    """One action on many sites from All sites: delete, run a health check, pause or resume monitoring,
+    or set how the agent fixes. Only sites the signed-in account may see are touched; each site gets its own result."""
+    action = str(body.get("action", ""))
+    if action not in BULK_ACTIONS:
+        raise HTTPException(400, "action must be one of " + ", ".join(BULK_ACTIONS))
+    ids = list(dict.fromkeys(str(x) for x in (body.get("site_ids") or [])))[:1000]
+    if not ids:
+        raise HTTPException(400, "Select at least one site")
+    value = body.get("value")
+    if action == "autonomy" and value not in policy.AUTONOMY:
+        raise HTTPException(400, "value must be one of " + ", ".join(policy.AUTONOMY))
+    results = []
+    for sid in ids:
+        s = db.get("sites", sid)
+        if not s or not accounts.can_see(s):
+            results.append({"site_id": sid, "ok": False, "message": "Unknown site"})
+            continue
+        try:
+            if action == "delete":
+                db.delete_site_data(sid)
+                msg = "Deleted"
+            elif action == "scan":
+                if any(x.get("status") == "running" for x in db.find("scans", sid, limit=3)):
+                    msg = "A health check is already running"
+                else:
+                    db.update("sites", sid, last_scan=time.time())
+                    await services.start_scan(s, s["url"], autopilot=s.get("autonomy") == "autopilot")
+                    msg = "Health check queued"
+            elif action in ("pause", "resume"):
+                db.update("sites", sid, paused=action == "pause")
+                db.log_event(sid, "Monitoring paused" if action == "pause" else "Monitoring resumed", "info")
+                msg = "Paused" if action == "pause" else "Resumed"
+            else:
+                db.update("sites", sid, autonomy=value)
+                db.log_event(sid, f"Settings changed: autonomy ({value})", "info")
+                msg = "Updated"
+            results.append({"site_id": sid, "name": s.get("name"), "ok": True, "message": msg})
+        except Exception as e:  # one bad site never stops the others
+            results.append({"site_id": sid, "name": s.get("name"), "ok": False, "message": str(e)[:200]})
+    return {"action": action, "done": sum(r["ok"] for r in results), "failed": sum(not r["ok"] for r in results),
+            "results": results}
+
+
 @app.get("/api/sites/{site_id}")
 def site_detail(site_id: str):
     s = _site(site_id)
     out = services.site_summary(s)
     if out["scan"]:
         services.enrich(out["scan"], s)
-    running = [x for x in db.find("scans", site_id, limit=3) if x.get("status") == "running"]
+    out["fix_stats"] = services.fix_stats(s, out["scan"])
+    running =[x for x in db.find("scans", site_id, limit=3) if x.get("status") == "running"]
     out["running_scan"] = running[0] if running else None
     return out
 
@@ -269,7 +320,7 @@ def site_detail(site_id: str):
 def update_site(site_id: str, body: dict = Body(...)):
     s = _site(site_id)
     allowed = {"name", "autonomy", "key_pages", "monitor_minutes", "scan_hours", "contact_email",
-               "keyword", "alert_email", "alert_webhook", "status_page", "platform", "check_mode"}
+               "keyword", "alert_email", "alert_webhook", "status_page", "platform", "check_mode", "paused"}
     if "platform" in body and body["platform"] not in platform_mod.PLATFORMS and body["platform"] != "auto":
         raise HTTPException(400, "Unknown platform")
     if "check_mode" in body and body["check_mode"] not in ("link", "connector"):
@@ -277,6 +328,8 @@ def update_site(site_id: str, body: dict = Body(...)):
     upd = {k: v for k, v in body.items() if k in allowed}
     if "autonomy" in upd and upd["autonomy"] not in policy.AUTONOMY:
         raise HTTPException(400, "autonomy must be one of " + ", ".join(policy.AUTONOMY))
+    if "paused" in upd:
+        upd["paused"] = bool(upd["paused"])
     if "key_pages" in upd:
         upd["key_pages"] = [("/" + p.strip().lstrip("/")) for p in upd["key_pages"] if p.strip()][:6]
     s.update(upd)
@@ -298,12 +351,15 @@ async def connect(site_id: str, body: dict = Body(...)):
     key = str(body.get("key", "")).strip()
     if len(key) < 32:
         raise HTTPException(400, "Paste the full Site Key from WP Admin → Settings → iSigma Connector")
+    conn = Connector(s["url"], key)
     try:
-        st = await Connector(s["url"], key).status()
+        st = await conn.status()
     except ConnectorError as e:
         raise HTTPException(400, str(e))
     s["connector"] = {"key": key, "writes_allowed": st.get("writes_allowed"), "plugin_version": st.get("version"),
                       "wp_version": st.get("wp_version"), "last_seen": time.time()}
+    if conn.base != s["url"].rstrip("/"):
+        s["connector"]["api_base"] = conn.base  # the site redirects (e.g. to https or www): talk to its real address
     if body.get("staging_url") and body.get("staging_key"):
         surl = normalize_url(body["staging_url"]).rstrip("/")
         try:
@@ -328,7 +384,10 @@ async def handshake(site_id: str):
         return {"ok": False, "connected": False, "problem": "The iSigma Connector is not connected to this site yet."}
     t0 = time.time()
     try:
-        st = await Connector(s["url"], c["key"]).status()
+        conn = for_site(s)
+        st = await conn.status()
+        if conn.base != s["url"].rstrip("/"):
+            c["api_base"] = conn.base
     except ConnectorError as e:
         return {"ok": False, "connected": True, "problem": f"WordPress did not answer: {e}"}
     ms = int((time.time() - t0) * 1000)
@@ -396,15 +455,51 @@ def resolve_finding(site_id: str, finding_id: str, body: dict = Body(...)):
     note = str(body.get("note", "")).strip()[:500]
     if f["severity"] == "critical" and status == "accepted" and not note:
         raise HTTPException(400, "Accepting a critical risk needs a short reason (it appears in the reports).")
-    s.setdefault("resolutions", {})[finding_id] = {
-        "status": status, "note": note, "by": str(body.get("by", "owner"))[:60], "time": time.time(),
-        "title": f["title"], "category": f["category"], "severity": f["severity"], "fingerprint": memory.fingerprint(f)}
+    r = _resolve(s, f, status, note, str(body.get("by", "owner"))[:60])
     db.put("sites", s)
-    for fx in db.find("fixes", site_id, limit=300):
-        if fx["finding_id"] == finding_id and fx["status"] == "awaiting_approval":
+    return {"ok": True, "resolution": r}
+
+
+def _resolve(s: dict, f: dict, status: str, note: str, by: str) -> dict:
+    """Record a resolution on the site (the caller saves it) and decline approvals waiting for that issue."""
+    s.setdefault("resolutions", {})[f["id"]] = {
+        "status": status, "note": note, "by": by, "time": time.time(),
+        "title": f["title"], "category": f["category"], "severity": f["severity"], "fingerprint": memory.fingerprint(f)}
+    (s.get("manual_rechecks") or {}).pop(f["id"], None)
+    for fx in db.find("fixes", s["id"], limit=300):
+        if fx["finding_id"] == f["id"] and fx["status"] == "awaiting_approval":
             fixer.reject(fx["id"], f"owner (marked as {memory.RESOLUTIONS[status].lower()})")
-    db.log_event(site_id, f"Marked as {memory.RESOLUTIONS[status].lower()}: {f['title']}" + (f" ({note})" if note else ""), "info")
-    return {"ok": True, "resolution": s["resolutions"][finding_id]}
+    db.log_event(s["id"], f"Marked as {memory.RESOLUTIONS[status].lower()}: {f['title']}" + (f" ({note})" if note else ""), "info")
+    return s["resolutions"][f["id"]]
+
+
+@app.post("/api/sites/{site_id}/findings/resolve-many")
+def resolve_many(site_id: str, body: dict = Body(...)):
+    """Bulk version of resolve, e.g. "Mark selected as fixed manually". Issues that are not in the latest
+    health check, or critical risks accepted without a reason, are skipped with a reason."""
+    s = _site(site_id)
+    status = str(body.get("status", ""))
+    if status not in memory.RESOLUTIONS:
+        raise HTTPException(400, "status must be one of " + ", ".join(memory.RESOLUTIONS))
+    ids = list(dict.fromkeys(str(x) for x in (body.get("finding_ids") or [])))[:500]
+    if not ids:
+        raise HTTPException(400, "Select at least one issue")
+    note = str(body.get("note", "")).strip()[:500]
+    scan = db.get("scans", s.get("last_scan_id") or "") or {}
+    found = {f["id"]: f for f in scan.get("findings", [])}
+    done, skipped = [], []
+    for fid in ids:
+        f = found.get(fid)
+        if not f:
+            skipped.append({"finding_id": fid, "reason": "Not in the latest health check"})
+        elif f["severity"] == "critical" and status == "accepted" and not note:
+            skipped.append({"finding_id": fid, "reason": "Accepting a critical risk needs a short reason"})
+        else:
+            _resolve(s, f, status, note, str(body.get("by", "owner"))[:60])
+            done.append(fid)
+    if done:
+        db.put("sites", s)
+    return {"done": done, "skipped": skipped}
 
 
 @app.delete("/api/sites/{site_id}/findings/{finding_id}/resolve")
@@ -475,12 +570,41 @@ async def settings_fix(site_id: str, body: dict = Body(...)):
 
 
 @app.post("/api/sites/{site_id}/approvals/approve-all")
-async def approve_all(site_id: str):
+async def approve_all(site_id: str, body: dict = Body(default={})):
+    """Approve every waiting fix, or only `fix_ids` (bulk selection in the approval list)."""
     _site(site_id)
     pending = [f for f in db.find("fixes", site_id, limit=300) if f["status"] == "awaiting_approval"]
+    if body and body.get("fix_ids") is not None:
+        want = set(map(str, body.get("fix_ids") or []))
+        if not want:
+            raise HTTPException(400, "Select at least one fix")
+        pending = [f for f in pending if f["id"] in want]
+    done, problems, ids = 0, [], []
     for f in pending:
-        await fixer.approve(f["id"], "owner (approve all)")
-    return {"approved": len(pending)}
+        try:
+            await fixer.approve(f["id"], "owner (approve all)" if body.get("fix_ids") is None else "owner (approve selected)")
+            done += 1
+            ids.append(f["id"])
+        except ValueError as e:
+            problems.append(str(e))
+    if pending and not done and problems:
+        raise HTTPException(409, problems[0])
+    return {"approved": done, "skipped": len(pending) - done, "ids": ids}
+
+
+@app.post("/api/sites/{site_id}/approvals/decline")
+def decline_selected(site_id: str, body: dict = Body(...)):
+    """Decline the selected waiting fixes. Nothing is changed on the site."""
+    _site(site_id)
+    want = set(map(str, body.get("fix_ids") or []))
+    if not want:
+        raise HTTPException(400, "Select at least one fix")
+    done = 0
+    for f in db.find("fixes", site_id, limit=300):
+        if f["id"] in want and f["status"] == "awaiting_approval":
+            fixer.reject(f["id"], "owner (decline selected)")
+            done += 1
+    return {"declined": done, "skipped": len(want) - done}
 
 
 # ------------------------------------------------------------------ security center
@@ -1320,12 +1444,13 @@ def download_connector():
     src = ROOT / "wordpress-plugin" / "isigma-connector"
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
-        for p in src.rglob("*"):
-            if p.is_file():
+        for p in sorted(src.rglob("*")):
+            if p.is_file() and not any(part.startswith(".") for part in p.relative_to(src).parts):
                 z.write(p, "isigma-connector/" + p.relative_to(src).as_posix())
     buf.seek(0)
     return StreamingResponse(buf, media_type="application/zip",
-                             headers={"Content-Disposition": "attachment; filename=isigma-connector.zip"})
+                             headers={"Content-Disposition": "attachment; filename=isigma-connector.zip",
+                                      "Cache-Control": "no-store"})  # always the current plugin version
 
 
 # ------------------------------------------------------------------ dashboard

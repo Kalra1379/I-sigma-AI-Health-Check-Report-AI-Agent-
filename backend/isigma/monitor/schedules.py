@@ -188,7 +188,7 @@ async def tick(now: float | None = None) -> list[str]:
     started = []
     for site in db.find("sites", limit=1000):
         s = site.get("report_schedule") or {}
-        if not s.get("enabled") or site["id"] in _active:
+        if not s.get("enabled") or site["id"] in _active or site.get("paused"):
             continue
         if not s.get("next_run"):
             s["next_run"] = next_run(s, now)

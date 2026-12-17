@@ -44,16 +44,14 @@ def sign_v2(key: str, method: str, route: str, query: dict | None, ts: str, nonc
     return hmac.new(key.encode(), msg.encode(), hashlib.sha256).hexdigest()
 
 
-class ConnectorError(Exception):
-    pass
-
-
-LATEST_PLUGIN = "1.5.0"  # keep in sync with wordpress-plugin/isigma-connector/isigma-connector.php
-
-
-def sign(key: str, ts: str, nonce: str, route: str, body: bytes) -> str:
-    msg = f"{ts}\n{nonce}\n{route}\n{hashlib.sha256(body).hexdigest()}".encode()
-    return hmac.new(key.encode(), msg, hashlib.sha256).hexdigest()
+def _base_from_redirect(location: str, route: str) -> str | None:
+    """The site's real address when WordPress redirects (http → https, example.com → www.example.com, a subfolder)."""
+    loc = location or ""
+    for marker in (f"/wp-json/isigma/v1/{route}", "/?rest_route=", "?rest_route="):
+        if marker in loc:
+            base = loc.split(marker, 1)[0].rstrip("/")
+            return base if base.startswith(("http://", "https://")) else None
+    return None
 
 
 class Connector:
@@ -74,8 +72,10 @@ class Connector:
 
     async def call(self, route: str, payload: dict | None = None) -> dict:
         body = json.dumps(payload or {}, separators=(",", ":")).encode()
-        last = None
-        for url in self._urls(route):
+        last, moved = None, 0
+        urls = self._urls(route)
+        while urls:
+            url = urls.pop(0)
             ts, nonce = str(int(time.time())), secrets.token_hex(12)
             headers = {"Content-Type": "application/json", "User-Agent": settings.user_agent,
                        "X-iSigma-Timestamp": ts, "X-iSigma-Nonce": nonce,
@@ -94,8 +94,16 @@ class Connector:
                 raise ConnectorError(f"The iSigma Connector on this site is older than this feature ({route}). "
                                      f"Update it: Connect WordPress → download the new zip → upload it in WordPress "
                                      f"and choose “Replace current with uploaded”.")
-            if r.status_code in (301, 302, 307, 308):
-                last = ConnectorError(f"The REST API redirects to {r.headers.get('location')}; use that address as the site URL.")
+            if r.status_code in (301, 302, 303, 307, 308):
+                new = _base_from_redirect(r.headers.get("location", ""), route)
+                if new and new != self.base and moved < 2:
+                    # Same WordPress at its real address: send the signed request there (a redirect would drop the body)
+                    moved += 1
+                    self.base, self._mode = new, None
+                    urls = self._urls(route)
+                    continue
+                last = ConnectorError(f"The site redirects iSigma to {r.headers.get('location')}. Use the site's final address "
+                                      f"(as it shows in the browser) as the site URL in iSigma → Settings.")
                 continue
             try:
                 data = r.json()
@@ -136,7 +144,7 @@ class Connector:
 def for_site(site: dict) -> Connector | None:
     c = site.get("connector") or {}
     if c.get("key"):
-        return Connector(site["url"], c["key"])
+        return Connector(c.get("api_base") or site["url"], c["key"])
     return None
 
 

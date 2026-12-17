@@ -1,5 +1,46 @@
 # Changelog
 
+## iSigma 2.2.2 (December 2026)
+
+- **Fix progress in the Fix center.** A scoreboard with a stacked bar: fixed automatically (Autopilot), fixed after
+  your approval, fixed manually, against what is still open (ready for the agent, being fixed, needs a manual fix),
+  with the percentage resolved. One change shared by several issues counts once. `GET /api/sites/{id}` now returns
+  `fix_stats`.
+- **"Please fix this manually".** When a fix failed or was rolled back, or the agent never makes that change, the
+  Fix center says so in plain words and offers **Mark as fixed manually** (one issue, or the bulk selection; also a
+  new choice in Resolve…). The next health check confirms it, or reopens the issue with a "Still found" note.
+  New endpoint `POST /api/sites/{id}/findings/resolve-many`. "Update package not available" now explains the
+  licence of paid plugins.
+- **Bulk selection in approvals.** Fixes waiting for approval are grouped by area with tick boxes, "Select all in
+  <area>", **Approve selected** and **Decline selected** (`approve-all` takes `fix_ids`; new `approvals/decline`).
+  The Fix center has a **Select all** button and "Select all here" in "Needs you or an expert".
+- Fix rows with several buttons wrap them instead of squeezing the issue text.
+
+- **Bulk actions on All sites.** Tick sites (or the header box for the whole page, then "Select all N sites that
+  match" for every page of a search or filter) and run one action on all of them: Run health check, How the agent
+  fixes (report only / approve every fix / safe autopilot), Pause or Resume monitoring, Export CSV, Delete. Every
+  action asks for confirmation and lists the sites; delete removes each site's checks, fixes, receipts, reports and
+  schedules. The selection survives search, filters and pages. New endpoint `POST /api/sites/bulk-action`; a company
+  admin can never touch another company's sites, and one failing site does not stop the others.
+- **Pause monitoring** (bulk, or per site in Settings): a paused site gets no key-page monitoring, automatic health
+  checks, monthly report or scheduled email reports until it is resumed; its history is kept. New "Paused" filter.
+
+- **Connector download fixed.** `/api/download/connector.zip` answered `{"detail": "Sign in required"}` because a
+  plain download link does not carry the sign-in token. The zip is the plugin's public source code (no keys: each
+  WordPress site creates its own Site Key), so it is now served without signing in, before or after payment, with
+  `Cache-Control: no-store` so it is always the current version.
+- **Connect WordPress no longer opens guessed `/wp-admin/...` links.** Many sites use their own sign-in address or a
+  separate admin domain. The panel now explains each step inside WordPress (Plugins → Add New Plugin → Upload Plugin,
+  Replace current with uploaded, Settings → iSigma Connector), plus an FTP route when uploads are blocked.
+- **Approved fixes are confirmed inside WordPress.** After a setting change, update, delete or deactivate, iSigma reads
+  WordPress back through the Connector and keeps the change only when it is really there ("Change confirmed inside
+  WordPress" in the receipt); otherwise it rolls back.
+- Approving a fix on a site without a connected Connector now explains what to do and leaves the fix waiting, instead
+  of starting it and failing. "Approve all" skips such fixes instead of erroring.
+- The Connector follows a site that redirects (http → https, example.com → www) and remembers the real address.
+- A public `.git` folder is no longer offered as a one-click fix (the Connector cannot remove it); it is a task for
+  the developer.
+
 ## iSigma 2.2.1 (December 2026)
 
 - **PDF report restructured for business readers.** Clean header (website, report version and date only; the

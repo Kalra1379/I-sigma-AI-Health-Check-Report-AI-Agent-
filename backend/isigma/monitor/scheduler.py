@@ -127,6 +127,8 @@ async def tick() -> None:
     except Exception:
         log.exception("report schedules failed")
     for site in db.find("sites", limit=1000):
+        if site.get("paused"):
+            continue  # paused from All sites: no monitoring, automatic checks or monthly report until resumed
         try:
             await monthly_reports(site)
             if site.get("monitor_minutes") and now - site.get("last_check", 0) >= site["monitor_minutes"] * 60:

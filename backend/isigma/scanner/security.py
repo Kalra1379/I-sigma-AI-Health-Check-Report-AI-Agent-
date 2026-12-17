@@ -24,6 +24,10 @@ HEADERS = [
     ("referrer-policy", "Referrer-Policy", "Controls what page addresses are shared with other sites."),
     ("permissions-policy", "Permissions-Policy", "Blocks camera, microphone and location access the site does not need."),
 ]
+# Same list as ISigma_Playbooks::QUARANTINE in the WordPress plugin
+QUARANTINABLE = {"readme.html", "license.txt", "wp-content/debug.log", "wp-config.php.bak", "wp-config.php~",
+                 "wp-config.old", "backup.zip", "backup.sql", "database.sql", "phpinfo.php", "info.php", ".env"}
+
 EXPOSED = [
     ("/.env", "Environment file with passwords", "critical", r"(DB_|APP_KEY|PASSWORD|SECRET)"),
     ("/.git/HEAD", "Source-code history (.git folder)", "high", r"ref: refs/"),
@@ -171,7 +175,9 @@ async def check(c: httpx.AsyncClient, page: Page, base: str, is_wp: bool) -> tup
             return finding(f"sec.exposed{path.replace('/', '.')}", "security", f"Public file: {label}", sev,
                            "Anyone on the internet can download this file. It can contain passwords or private data.",
                            "Delete the file from the server and rotate any passwords it contains.", detail=base + path,
-                           playbook="delete_file" if is_wp else None, params={"file": path.lstrip("/")},
+                           # only files the Connector is allowed to move to quarantine (not a whole .git folder)
+                           playbook="delete_file" if is_wp and path.lstrip("/") in QUARANTINABLE else None,
+                           params={"file": path.lstrip("/")},
                            effort="10 minutes")
         return None
     out += [f for f in await asyncio.gather(*(exposed(*e) for e in EXPOSED)) if f]
